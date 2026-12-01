@@ -330,6 +330,41 @@ type ACP struct {
 	Permission     string `json:"permission,omitempty" yaml:"permission,omitempty"` // never | mutating | always
 	UseClientTools *bool  `json:"use_client_tools,omitempty" yaml:"use_client_tools,omitempty"`
 	MaxTurns       int    `json:"max_turns,omitempty" yaml:"max_turns,omitempty"`
+	MCP            ACPMCP `json:"mcp" yaml:"mcp"`
+}
+
+// ACPMCP configures the MCP tool servers the ACP agent connects to. A client
+// sends its own list on session/new; Servers adds entries of FakeAgents' own,
+// for harnesses that cannot declare them.
+type ACPMCP struct {
+	Enabled         *bool             `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Servers         []MCPServer       `json:"servers,omitempty" yaml:"servers,omitempty"`
+	StartupTimeout  duration.Duration `json:"startup_timeout,omitempty" yaml:"startup_timeout,omitempty"`
+	CallTimeout     duration.Duration `json:"call_timeout,omitempty" yaml:"call_timeout,omitempty"`
+	MaxTools        int               `json:"max_tools,omitempty" yaml:"max_tools,omitempty"`
+	ProtocolVersion string            `json:"protocol_version,omitempty" yaml:"protocol_version,omitempty"`
+}
+
+// MCPServer is one MCP server entry in providers.acp.mcp.servers. Type picks
+// the transport: stdio (default) uses Command/Args/Env, http and sse use
+// URL/Headers.
+type MCPServer struct {
+	Name    string            `json:"name" yaml:"name"`
+	Type    string            `json:"type,omitempty" yaml:"type,omitempty"` // stdio | http | sse
+	Command string            `json:"command,omitempty" yaml:"command,omitempty"`
+	Args    []string          `json:"args,omitempty" yaml:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
+	URL     string            `json:"url,omitempty" yaml:"url,omitempty"`
+	Headers map[string]string `json:"headers,omitempty" yaml:"headers,omitempty"`
+}
+
+// Transport reports the server transport, defaulting to stdio.
+func (m MCPServer) Transport() string {
+	kind := strings.ToLower(strings.TrimSpace(m.Type))
+	if kind == "" {
+		return "stdio"
+	}
+	return kind
 }
 
 // PermissionMode reports the effective permission policy (default mutating).
@@ -353,6 +388,42 @@ func (a ACP) MaxIterations() int {
 		return 8
 	}
 	return a.MaxTurns
+}
+
+// MCPEnabled reports whether the agent connects to MCP servers at all
+// (default true). Disabled turns the advertised mcpCapabilities off.
+func (a ACP) MCPEnabled() bool {
+	return a.MCP.Enabled == nil || *a.MCP.Enabled
+}
+
+// MCPStartupTimeout bounds one server's launch, handshake, and tools/list
+// (default 15s).
+func (a ACP) MCPStartupTimeout() time.Duration {
+	if a.MCP.StartupTimeout.D() <= 0 {
+		return 15 * time.Second
+	}
+	return a.MCP.StartupTimeout.D()
+}
+
+// MCPCallTimeout bounds one tools/call (default 60s).
+func (a ACP) MCPCallTimeout() time.Duration {
+	if a.MCP.CallTimeout.D() <= 0 {
+		return 60 * time.Second
+	}
+	return a.MCP.CallTimeout.D()
+}
+
+// MCPMaxTools caps how many MCP tools one session exposes (default 64).
+func (a ACP) MCPMaxTools() int {
+	if a.MCP.MaxTools <= 0 {
+		return 64
+	}
+	return a.MCP.MaxTools
+}
+
+// MCPProtocolVersion is the MCP revision requested from every server.
+func (a ACP) MCPProtocolVersion() string {
+	return strings.TrimSpace(a.MCP.ProtocolVersion)
 }
 
 // OpenAI configures OpenAI-compatible behavior.
@@ -485,6 +556,12 @@ func Default() *Config {
 				Permission:     "mutating",
 				UseClientTools: new(true),
 				MaxTurns:       8,
+				MCP: ACPMCP{
+					Enabled:        new(true),
+					StartupTimeout: duration.Duration(15 * time.Second),
+					CallTimeout:    duration.Duration(60 * time.Second),
+					MaxTools:       64,
+				},
 			},
 		},
 	}
@@ -907,6 +984,39 @@ func (c *Config) Validate() error {
 	}
 	if c.Providers.ACP.MaxTurns < 0 {
 		add("providers.acp.max_turns must be >= 0")
+	}
+	names := make(map[string]bool, len(c.Providers.ACP.MCP.Servers))
+	for i, server := range c.Providers.ACP.MCP.Servers {
+		label := fmt.Sprintf("providers.acp.mcp.servers[%d]", i)
+		name := strings.TrimSpace(server.Name)
+		switch {
+		case name == "":
+			add("%s.name must not be empty", label)
+		case names[name]:
+			add("%s.name duplicates %s", label, name)
+		}
+		names[name] = true
+		switch server.Transport() {
+		case "stdio":
+			if strings.TrimSpace(server.Command) == "" {
+				add("%s.command is required for a stdio server", label)
+			}
+		case "http", "sse":
+			if strings.TrimSpace(server.URL) == "" {
+				add("%s.url is required for a %s server", label, server.Transport())
+			}
+		default:
+			add("%s.type must be stdio, http, or sse", label)
+		}
+	}
+	if c.Providers.ACP.MCP.StartupTimeout.D() < 0 {
+		add("providers.acp.mcp.startup_timeout must be >= 0")
+	}
+	if c.Providers.ACP.MCP.CallTimeout.D() < 0 {
+		add("providers.acp.mcp.call_timeout must be >= 0")
+	}
+	if c.Providers.ACP.MCP.MaxTools < 0 {
+		add("providers.acp.mcp.max_tools must be >= 0")
 	}
 
 	switch strings.ToLower(c.RateLimit.Scope) {

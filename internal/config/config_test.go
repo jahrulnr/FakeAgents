@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jahrulnr/fakeagents/internal/config"
 )
@@ -234,5 +235,107 @@ func TestMultipleJSONValuesRejected(t *testing.T) {
 	writeFile(t, path, `{"server":{"port":9000}} {"server":{"port":9001}}`)
 	if _, err := config.Load(path); err == nil {
 		t.Fatal("expected multiple-value error")
+	}
+}
+
+func TestRedactedMasksMCPSecrets(t *testing.T) {
+	cfg := config.Default()
+	cfg.Providers.ACP.MCP.Servers = []config.MCPServer{{
+		Name:    "remote",
+		Type:    "http",
+		URL:     "https://mcp.example.com/mcp",
+		Headers: map[string]string{"Authorization": "Bearer supersecret-token"},
+		Env:     map[string]string{"API_KEY": "abcdefghijkl"},
+	}}
+	redacted := cfg.Redacted().Providers.ACP.MCP.Servers[0]
+	if !strings.Contains(redacted.Headers["Authorization"], "***") {
+		t.Fatalf("header was not redacted: %q", redacted.Headers["Authorization"])
+	}
+	if !strings.Contains(redacted.Env["API_KEY"], "***") {
+		t.Fatalf("env value was not redacted: %q", redacted.Env["API_KEY"])
+	}
+	if cfg.Providers.ACP.MCP.Servers[0].Headers["Authorization"] != "Bearer supersecret-token" {
+		t.Fatal("redaction mutated the original config")
+	}
+}
+
+func TestMCPDefaults(t *testing.T) {
+	cfg := config.Default()
+	acp := cfg.Providers.ACP
+	if !acp.MCPEnabled() {
+		t.Fatal("MCP must be enabled by default")
+	}
+	if got := acp.MCPStartupTimeout(); got != 15*time.Second {
+		t.Fatalf("startup timeout = %s", got)
+	}
+	if got := acp.MCPCallTimeout(); got != 60*time.Second {
+		t.Fatalf("call timeout = %s", got)
+	}
+	if got := acp.MCPMaxTools(); got != 64 {
+		t.Fatalf("max tools = %d", got)
+	}
+}
+
+func TestMCPConfigValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		json    string
+		wantErr string
+	}{
+		{
+			name:    "stdio needs a command",
+			json:    `{"providers":{"acp":{"mcp":{"servers":[{"name":"docs"}]}}}}`,
+			wantErr: "command is required",
+		},
+		{
+			name:    "http needs a url",
+			json:    `{"providers":{"acp":{"mcp":{"servers":[{"name":"docs","type":"http"}]}}}}`,
+			wantErr: "url is required",
+		},
+		{
+			name:    "unknown transport",
+			json:    `{"providers":{"acp":{"mcp":{"servers":[{"name":"docs","type":"acp"}]}}}}`,
+			wantErr: "type must be stdio, http, or sse",
+		},
+		{
+			name:    "duplicate names",
+			json:    `{"providers":{"acp":{"mcp":{"servers":[{"name":"docs","command":"x"},{"name":"docs","command":"y"}]}}}}`,
+			wantErr: "duplicates",
+		},
+		{
+			name:    "missing name",
+			json:    `{"providers":{"acp":{"mcp":{"servers":[{"command":"x"}]}}}}`,
+			wantErr: "name must not be empty",
+		},
+		{
+			name:    "negative cap",
+			json:    `{"providers":{"acp":{"mcp":{"max_tools":-1}}}}`,
+			wantErr: "max_tools",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			writeFile(t, path, tc.json)
+			_, err := config.Load(path)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestMCPConfigAcceptsDefaultAndConfigured(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeFile(t, path, `{"providers":{"acp":{"mcp":{"enabled":false,"servers":[{"name":"docs","command":"mcp-docs","args":["--stdio"],"env":{"TOKEN":"x"}}]}}}}`)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Providers.ACP.MCPEnabled() {
+		t.Fatal("enabled:false was ignored")
+	}
+	servers := cfg.Providers.ACP.MCP.Servers
+	if len(servers) != 1 || servers[0].Transport() != "stdio" || servers[0].Env["TOKEN"] != "x" {
+		t.Fatalf("servers = %+v", servers)
 	}
 }

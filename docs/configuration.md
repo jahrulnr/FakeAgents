@@ -358,6 +358,29 @@ Controls the in-memory Responses API store used by `previous_response_id`, `GET 
 - `permission`: when simulated tool calls ask the client via `session/request_permission`. `never` skips permission entirely, `mutating` (default) asks for `edit`, `delete`, `move`, `execute`, and `other` kinds, `always` asks for every call.
 - `use_client_tools`: when the client advertises `fs`/`terminal` capabilities, delegate matching simulated tool kinds to `fs/read_text_file`, `fs/write_text_file`, and `terminal/*` instead of fabricating output. Default `true`.
 - `max_turns`: bound on engine iterations inside one `session/prompt` (each tool call round is one iteration). Default `8`; exhaustion returns `stopReason: "max_turn_requests"`.
+- `mcp.enabled`: connect to MCP servers at all. Default `true`; `false` also turns the advertised `mcpCapabilities` off and ignores `mcpServers` on `session/new`.
+- `mcp.servers`: extra MCP servers added to every session, for harnesses that cannot declare their own. Each entry has `name`, an optional `type` (`stdio` default, `http`, `sse`), and the fields of that transport: `command`/`args`/`env` for stdio, `url`/`headers` for http and sse. A client entry with the same `name` wins.
+- `mcp.startup_timeout`: bound on one server's launch, MCP handshake, and `tools/list`. Default `15s`.
+- `mcp.call_timeout`: bound on one MCP `tools/call`. Default `60s`.
+- `mcp.max_tools`: cap on the MCP tools one session exposes (built-in tools are never counted). Default `64`.
+- `mcp.protocol_version`: MCP revision requested in `initialize`. Default `2025-06-18`; the server's answer wins.
+
+```yaml
+providers:
+  acp:
+    mcp:
+      servers:
+        - name: docs
+          command: npx
+          args: ["-y", "@acme/docs-mcp"]
+          env:
+            DOCS_TOKEN: local
+        - name: remote
+          type: http
+          url: https://mcp.example.com/mcp
+          headers:
+            Authorization: Bearer test
+```
 
 ## Environment variables and flags
 

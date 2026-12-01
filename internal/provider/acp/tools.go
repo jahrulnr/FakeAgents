@@ -21,21 +21,34 @@ const (
 
 // execToolCall reports a tool call through the ACP lifecycle — pending,
 // optional permission, in_progress, completed/failed — and resolves execution
-// by delegating to client fs/terminal methods when advertised, otherwise by
-// fabricating deterministic output. The returned text is stored in session
-// history as the tool result the next engine iteration sees.
+// by calling the MCP server that owns the tool, delegating to client
+// fs/terminal methods when advertised, or fabricating deterministic output.
+// The returned text is stored in session history as the tool result the next
+// engine iteration sees.
 func (a *Agent) execToolCall(ctx context.Context, emit *emitter, call engine.ToolCall) (string, toolOutcome) {
-	kind := toolKind(call.Name)
 	arguments, argsErr := decodeArguments(call.Arguments)
 	rawInput := any(arguments)
 	if argsErr != nil {
 		rawInput = call.Arguments
 	}
 
+	// An MCP tool decides its own kind: a server that marks a tool read-only
+	// keeps it out of the mutating permission path.
+	tool, isMCP := emit.sess.mcpTool(call.Name)
+	kind := toolKind(call.Name)
+	title := toolTitle(call.Name, arguments)
+	if isMCP {
+		kind = "other"
+		if tool.readOnly {
+			kind = "read"
+		}
+		title = tool.title()
+	}
+
 	emit.update(map[string]any{
 		"sessionUpdate": updateToolCall,
 		"toolCallId":    call.ID,
-		"title":         toolTitle(call.Name, arguments),
+		"title":         title,
 		"name":          call.Name,
 		"kind":          kind,
 		"status":        toolPending,
@@ -67,12 +80,24 @@ func (a *Agent) execToolCall(ctx context.Context, emit *emitter, call engine.Too
 		"status":        toolInProgress,
 	})
 
+	if isMCP {
+		return a.executeMCP(ctx, emit, call, tool, arguments)
+	}
 	text, failed := a.execute(ctx, emit, call, kind, arguments)
 	return a.finishTool(emit, call, text, failed)
 }
 
 // finishTool reports the terminal status and returns history text.
 func (a *Agent) finishTool(emit *emitter, call engine.ToolCall, text string, failed bool) (string, toolOutcome) {
+	return a.finishToolContent(emit, call, text, failed, []any{map[string]any{
+		"type":    "content",
+		"content": map[string]any{"type": "text", "text": text},
+	}}, map[string]any{"text": text, "simulated": true})
+}
+
+// finishToolContent reports the terminal status with explicit ACP content, so
+// a tool result can carry media, resources, or server-provided structure.
+func (a *Agent) finishToolContent(emit *emitter, call engine.ToolCall, text string, failed bool, content []any, rawOutput any) (string, toolOutcome) {
 	status := toolCompleted
 	if failed {
 		status = toolFailed
@@ -81,11 +106,8 @@ func (a *Agent) finishTool(emit *emitter, call engine.ToolCall, text string, fai
 		"sessionUpdate": updateToolCallUpdate,
 		"toolCallId":    call.ID,
 		"status":        status,
-		"content": []any{map[string]any{
-			"type":    "content",
-			"content": map[string]any{"type": "text", "text": text},
-		}},
-		"rawOutput": map[string]any{"text": text, "simulated": true},
+		"content":       content,
+		"rawOutput":     rawOutput,
 	})
 	return text, toolRan
 }

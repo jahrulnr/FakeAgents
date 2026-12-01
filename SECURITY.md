@@ -1,7 +1,10 @@
 # Security and safe testing
 
-FakeAgents is a **test double**. It never executes a tool, runs a shell command, or
-calls an external model. It only emits provider-shaped HTTP responses.
+FakeAgents is a **test double**. The HTTP surfaces never execute a tool, run a
+shell command, or call an external model — they only emit provider-shaped HTTP
+responses. The one exception is deliberate: the ACP agent connects to the MCP
+servers a session declares and issues real `tools/call` requests to them (see
+[MCP servers in the ACP agent](#mcp-servers-in-the-acp-agent)).
 
 ## The harness executes tools for real
 
@@ -27,6 +30,21 @@ execute, or for any damage, data loss, cost, or side effect that results.
   approval.
 - Disable or tightly scope network access when the test does not need it.
 - Inspect third-party scenario files before running them.
+
+## MCP servers in the ACP agent
+
+The ACP agent is an MCP client. On `session/new` it starts every stdio server
+the client declares (`command`/`args`/`env`), connects to `http` and `sse` URLs,
+and calls the tools the simulated plan selects. That means:
+
+- A `session/new` `mcpServers` entry (or an entry in `providers.acp.mcp.servers`)
+  is **a process launch or a network request you asked for**. Only connect
+  servers you would run yourself.
+- `env` and `headers` values are passed through verbatim — to a child process or
+  to a remote endpoint. They are redacted in `--print-config` and the debug
+  endpoints, but they are real secrets at runtime.
+- Tool results and server errors are logged and returned to the harness as
+  tool-call content. A server that fails to start is reported, not fatal.
 
 ## Bundled stress test
 

@@ -211,6 +211,8 @@ fakeagents acp -c config.yaml
 
 The agent implements `initialize`, `session/new`, `session/prompt`, `session/close`/`session/delete`, `session/cancel`, and `$/cancel_request`. Inside a prompt turn it streams `agent_thought_chunk`/`agent_message_chunk` updates, runs simulated tool calls through the `tool_call` → permission → `tool_call_update` lifecycle, delegates `read`/`edit`/`execute` kinds to the client's `fs/*` and `terminal/*` methods when advertised, and finishes with `usage_update` plus an ACP `stopReason`.
 
+MCP servers are supported on both sides of the session. The agent advertises `mcpCapabilities: {http, sse}` and connects to every server an ACP client sends on `session/new` (`mcpServers`) — stdio, streamable HTTP, and the legacy SSE transport — listing each catalog and exposing its tools as `<server>__<tool>`. `providers.acp.mcp.servers` adds servers of FakeAgents' own for harnesses that cannot declare them, and `providers.acp.mcp.enabled: false` turns MCP off entirely. MCP tool calls are **real** `tools/call` requests to the server: the plan picks the tool, the result comes back as ACP tool-call content, and the tool's `readOnlyHint` decides whether the permission policy asks the user first. A server that fails to start is reported under `_meta.fakeagents.mcp` on the `session/new` result instead of failing the session, and every connection ends with `session/close`, `session/delete`, or the agent itself.
+
 Everything is driven by the same deterministic engine: `[[fakeagents:<scenario>]]` directives in the prompt text and `_meta.fakeagents.{scenario,turn,step}` on `session/prompt` select scenarios and turn/step positions exactly like the HTTP controls do, so thinking, tool plans, error presets, and mid-stream faults (`fail_after_chunks`, `abort_after_chunks`) all work. See [docs/providers.md](docs/providers.md#agent-client-protocol-acp) and [`providers.acp`](docs/configuration.md#providersacp-stdio-agent) for the full surface and knobs.
 
 ## Scenario triggers
@@ -548,7 +550,7 @@ Run `bash scripts/smoke.sh` against a live server for a quick end-to-end check.
 
 FakeAgents never executes tools, but a real harness pointed at it does. Scenario templates and `respond.steps` can therefore instruct Codex, Claude Code, OpenCode, or your own agent to run real commands. Treat scenario files as executable policy, run harnesses in a disposable container with least privilege, and never mount real secrets into that container.
 
-The bundled stress test only executes `pwd` inside its own container. You run harnesses and scenarios at your own risk; the authors are not responsible for commands you configure or execute. See [SECURITY.md](SECURITY.md).
+The bundled stress test only executes `pwd` inside its own container. The ACP agent spawns the MCP servers a session declares and calls their tools for real, so treat `mcpServers` and `providers.acp.mcp.servers` as executable configuration. You run harnesses and scenarios at your own risk; the authors are not responsible for commands you configure or execute. See [SECURITY.md](SECURITY.md).
 
 ## Limitations
 
@@ -558,7 +560,7 @@ The bundled stress test only executes `pwd` inside its own container. You run ha
 - Encrypted reasoning and thinking signatures are locally authenticated blobs. They round-trip through FakeAgents but are not interchangeable with provider-issued blobs.
 - Image and audio output uses deterministic fixtures. Video, embeddings, batches, and realtime APIs are out of scope.
 - Model IDs are fake by default, but any model string is accepted unless `defaults.strict_models` is enabled.
-- The ACP agent implements stable protocol v1 only (v2 is still alpha), never executes real tools, and resolves every call by client delegation or deterministic fabrication.
+- The ACP agent implements stable protocol v1 only (v2 is still alpha) and executes no tools of its own: every call is resolved by client delegation, by a real MCP `tools/call` to a server the session owns, or by deterministic fabrication.
 
 ## License
 

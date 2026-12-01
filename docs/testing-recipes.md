@@ -268,6 +268,85 @@ tool catalog with `debug.record_tools: true` and `GET /_fakeagents/requests`.
 These commands are safe only inside the disposable stress container; run them at
 your own risk.
 
+## ACP agent with real MCP tools
+
+This proves the MCP path end to end: a harness declares an MCP server on
+`session/new`, FakeAgents connects to it, and the planned tool call becomes a
+real MCP `tools/call`.
+
+```python
+#!/usr/bin/env python3
+# docs-mcp.py — a minimal stdio MCP server with one tool.
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    msg = json.loads(line)
+    mid, method = msg.get("id"), msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": msg["params"]["protocolVersion"],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "docs", "version": "1"}}})
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{
+            "name": "lookup",
+            "description": "Look up a document",
+            "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}},
+            "annotations": {"readOnlyHint": True}}]}})
+    elif method == "tools/call":
+        args = msg["params"].get("arguments") or {}
+        send({"jsonrpc": "2.0", "id": mid, "result": {"content": [
+            {"type": "text", "text": "document %s" % args.get("id")}]}})
+```
+
+Plan the call with an agentic scenario and point the harness at the server:
+
+```json
+{
+  "scenarios": [
+    {"name": "mcp-lookup", "match": {"triggers": ["mcp-lookup"]},
+     "respond": {"agentic": true, "tool_plan": ["docs__lookup"]}}
+  ]
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "session/new",
+  "params": {
+    "cwd": "/tmp/work",
+    "mcpServers": [
+      {"name": "docs", "command": "python3", "args": ["/abs/path/docs-mcp.py"], "env": []}
+    ]
+  }
+}
+```
+
+Expected `session/new` result — a ready server with its catalog:
+
+```json
+{"sessionId": "acp-…",
+ "_meta": {"fakeagents": {"mcp": [{"name": "docs", "transport": "stdio", "status": "ready", "tools": 1}]}}}
+```
+
+A `session/prompt` carrying `"_meta": {"fakeagents": {"scenario": "mcp-lookup"}}`
+then streams `tool_call` (`docs__lookup`, `kind: "read"` because of
+`readOnlyHint`), `tool_call_update` (`in_progress` → `completed`), and the final
+message. The terminal update carries the server's text and
+`rawOutput: {"server": "docs", "tool": "lookup", …}`. Point the same entry at
+`"type": "http"` with a `url` (and `headers`) to exercise the streamable-HTTP
+transport instead.
+
 ## Steering, queued messages, and two rooms
 
 Start a slow first turn in the background, then send a second request in the same room while the first stream is still open. The built-in `steering` scenario advances through a stateful sequence.

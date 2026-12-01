@@ -454,6 +454,46 @@ Scenario selection mirrors the HTTP controls: `_meta.fakeagents.scenario` and `.
 
 Errors map HTTP-style failures into the JSON-RPC envelope with the original status preserved in `error.data` (e.g. a `billing` scenario surfaces as `-32602` with `data.status: 429`).
 
+### MCP servers
+
+`initialize` advertises `mcpCapabilities: {http, sse}` (both `false` when `providers.acp.mcp.enabled` is false). The session connects to every server in `session/new`'s `mcpServers` array and to the entries of [`providers.acp.mcp.servers`](configuration.md#providersacp-stdio-agent) that the client did not declare itself — a client definition always wins on a name collision.
+
+Accepted variants, matching the ACP `McpServer` union:
+
+| Variant | Fields | Transport |
+|---|---|---|
+| stdio (default, no `type`) | `command`, `args`, `env` | the server is spawned as a child process, cwd = session `cwd` |
+| `"type": "http"` | `url`, `headers` | MCP streamable HTTP (JSON or SSE responses, `Mcp-Session-Id`, `DELETE` on close) |
+| `"type": "sse"` | `url`, `headers` | the older HTTP+SSE transport (`endpoint` event, then POSTs) |
+
+`env` and `headers` are accepted both as the ACP `[{ "name", "value" }]` array and as a plain object. Any other variant (for example `type: "acp"`) and any entry that fails validation (missing `command`/`url`/`name`) is reported as `skipped` and does not fail `session/new`.
+
+Each connection completes the MCP handshake (`initialize` + `notifications/initialized`), follows `tools/list` pagination, and answers server-to-client requests: `roots/list` returns the session `cwd` plus the additional directories, `ping` is acknowledged, and sampling/elicitation are refused with `-32601`. A `notifications/tools/list_changed` signal makes the agent re-read that catalog before the next turn, so a tool that appeared mid-session becomes callable.
+
+Tools are exposed to the scenario engine and to `tool_index`/`tool_plan` as `<server>__<tool>`, with names sanitized to `[A-Za-z0-9._-]` and de-duplicated by a numeric suffix. The built-in catalog (`read_file`, `write_file`, `run_command`) stays first, so its indices never move; MCP tools follow in server declaration order, each server's catalog sorted by tool name. `providers.acp.mcp.max_tools` caps how many MCP tools one session exposes (default `64`).
+
+A tool call on an MCP tool:
+
+1. Emits `tool_call` with `name` = the exposed name, `title` = `<server>/<tool>`, and `kind` = `read` when the server set `annotations.readOnlyHint`, otherwise `other` (so the `mutating` permission policy asks first).
+2. Sends a real `tools/call` to the server with the arguments the scenario produced, inside `providers.acp.mcp.call_timeout` and the turn's context; cancelling the turn sends `notifications/cancelled`.
+3. Reports the result as `tool_call_update`: text/image/audio/resource blocks become ACP `content` blocks, `rawOutput` carries `{text, server, tool, isError, structured}`, and `isError: true` ends the call as `failed`.
+
+`session/new` reports what happened under `_meta.fakeagents.mcp` — one entry per server with `name`, `transport`, `status` (`ready`, `failed`, `skipped`), `tools`, and `error`. A server that cannot start is a report, never a session failure. Connections end with `session/close`, `session/delete`, or when the agent process exits, so no MCP child survives the harness.
+
+```json
+{
+  "sessionId": "acp-…",
+  "_meta": {
+    "fakeagents": {
+      "mcp": [
+        {"name": "docs", "transport": "stdio", "status": "ready", "tools": 12},
+        {"name": "remote", "transport": "http", "status": "failed", "error": "MCP server answered 503: unavailable"}
+      ]
+    }
+  }
+}
+```
+
 ## Known limitations
 
 - No real inference; templates decide the content.

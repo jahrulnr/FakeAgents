@@ -50,10 +50,11 @@ type acpSession struct {
 	cwd     string
 	history []engine.Message
 	// dirs accepts additionalDirectories per the advertised capability; the
-	// simulator does not interpret them.
+	// simulator does not interpret them beyond announcing them as MCP roots.
 	dirs       []string
 	allowRules map[string]bool // permission kind -> remembered always decisions
 	turn       chan struct{}   // one-slot turn gate
+	mcp        *mcpSession     // nil when the session has no MCP servers
 }
 
 // New builds an ACP agent.
@@ -93,8 +94,24 @@ func (a *Agent) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		if closer, ok := out.(io.Closer); ok {
 			_ = closer.Close()
 		}
+		a.closeAllMCP()
 	}()
 	return a.conn.run(in)
+}
+
+// closeAllMCP ends every session's MCP connections when the agent stops, so a
+// harness that kills the agent does not leak server processes.
+func (a *Agent) closeAllMCP() {
+	a.mu.Lock()
+	sessions := make([]*acpSession, 0, len(a.rooms))
+	for _, sess := range a.rooms {
+		sessions = append(sessions, sess)
+	}
+	a.rooms = make(map[string]*acpSession)
+	a.mu.Unlock()
+	for _, sess := range sessions {
+		sess.closeMCP()
+	}
 }
 
 // handle is the conn dispatch callback. Requests get responses; notifications
@@ -121,7 +138,7 @@ func (a *Agent) dispatch(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 		// No authentication is configured; probing clients get a no-op success.
 		return nil, nil
 	case methodSessionNew:
-		return a.onSessionNew(msg.Params)
+		return a.onSessionNew(ctx, msg.Params)
 	case methodSessionPrompt:
 		return a.onPrompt(ctx, msg)
 	case methodSessionClose:
@@ -190,6 +207,7 @@ func (a *Agent) onInitialize(params json.RawMessage) (any, *rpcError) {
 	if version == "" {
 		version = "dev"
 	}
+	mcpEnabled := a.cfg.Providers.ACP.MCPEnabled()
 	return map[string]any{
 		"protocolVersion": protocolVersion,
 		"agentInfo":       implementation{Name: "fakeagents", Title: title, Version: version},
@@ -200,7 +218,7 @@ func (a *Agent) onInitialize(params json.RawMessage) (any, *rpcError) {
 				"audio":           false,
 				"embeddedContext": true,
 			},
-			"mcpCapabilities": map[string]any{"http": false, "sse": false},
+			"mcpCapabilities": map[string]any{"http": mcpEnabled, "sse": mcpEnabled},
 			"sessionCapabilities": map[string]any{
 				"additionalDirectories": map[string]any{},
 				"close":                 map[string]any{},
@@ -212,7 +230,7 @@ func (a *Agent) onInitialize(params json.RawMessage) (any, *rpcError) {
 	}, nil
 }
 
-func (a *Agent) onSessionNew(params json.RawMessage) (any, *rpcError) {
+func (a *Agent) onSessionNew(ctx context.Context, params json.RawMessage) (any, *rpcError) {
 	var p sessionNewParams
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, rpcErr(codeInvalidParams, "invalid session/new params: "+err.Error(), nil)
@@ -227,11 +245,18 @@ func (a *Agent) onSessionNew(params json.RawMessage) (any, *rpcError) {
 		allowRules: make(map[string]bool),
 		turn:       make(chan struct{}, 1),
 	}
+	result := map[string]any{"sessionId": sess.id}
+	if a.cfg.Providers.ACP.MCPEnabled() {
+		reports := a.connectFromSession(ctx, sess, p.MCPServers)
+		if len(reports) > 0 {
+			result["_meta"] = map[string]any{"fakeagents": map[string]any{"mcp": reports}}
+		}
+	}
 	a.mu.Lock()
 	a.rooms[sess.id] = sess
 	a.mu.Unlock()
 	a.logger.Info("acp: session created", "session", sess.id, "cwd", sess.cwd)
-	return map[string]any{"sessionId": sess.id}, nil
+	return result, nil
 }
 
 // lookup returns an active session or the ACP not-found error.
@@ -260,13 +285,16 @@ func (a *Agent) onSessionClose(params json.RawMessage) (any, *rpcError) {
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, rpcErr(codeInvalidParams, "invalid session/close params: "+err.Error(), nil)
 	}
-	if _, notFound := a.lookup(p.SessionID); notFound != nil {
+	sess, notFound := a.lookup(p.SessionID)
+	if notFound != nil {
 		return nil, notFound
 	}
 	a.cancelSession(p.SessionID)
 	a.mu.Lock()
 	delete(a.rooms, p.SessionID)
 	a.mu.Unlock()
+	// MCP connections belong to the session; closing it ends them too.
+	sess.closeMCP()
 	return nil, nil
 }
 

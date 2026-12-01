@@ -395,7 +395,29 @@ func (c *Config) Redacted() *Config {
 		}
 	}
 	copyCfg.Encryption.Key = redact(c.Encryption.Key)
+	copyCfg.Providers.ACP.MCP.Servers = make([]MCPServer, len(c.Providers.ACP.MCP.Servers))
+	for i, server := range c.Providers.ACP.MCP.Servers {
+		clone := server
+		clone.Args = append([]string(nil), server.Args...)
+		clone.Env = redactedValues(server.Env)
+		clone.Headers = redactedValues(server.Headers)
+		copyCfg.Providers.ACP.MCP.Servers[i] = clone
+	}
 	return &copyCfg
+}
+
+// redactedValues masks every value of an environment or header map; MCP
+// servers routinely carry tokens that must not reach printed config or the
+// debug endpoints.
+func redactedValues(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return values
+	}
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		out[key] = redact(value)
+	}
+	return out
 }
 
 func redact(value string) string {

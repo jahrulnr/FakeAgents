@@ -77,7 +77,7 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 			Model:      a.cfg.Defaults.Model,
 			Stream:     true,
 			Messages:   append([]engine.Message(nil), sess.history...),
-			Tools:      defaultACPTools(),
+			Tools:      a.sessionTools(turnCtx, sess),
 			SessionKey: "acp:" + sess.id,
 			Headers:    headers.Clone(),
 			Raw:        rawMap(msg.Params),
