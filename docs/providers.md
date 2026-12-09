@@ -440,9 +440,21 @@ Combine with a required-header rule scoped to `chat.completions` to prove the cl
 fakeagents acp -c config.yaml
 ```
 
-Implemented methods: `initialize`, `authenticate`, `logout`, `session/new`, `session/prompt`, `session/close`, `session/delete`, plus the `session/cancel` and `$/cancel_request` notifications. Unknown methods return `-32601`; unknown sessions return `-32002`; prompts before `initialize` are rejected. `sessionCapabilities` advertises `close`, `delete`, and `additionalDirectories`.
+Implemented methods: `initialize`, `authenticate`, `logout`, `session/new`, `session/prompt`, `session/set_mode`, `session/close`, `session/delete`, plus the `session/cancel` and `$/cancel_request` notifications. Unknown methods return `-32601`; unknown sessions return `-32002`; prompts before `initialize` are rejected. `sessionCapabilities` advertises `close`, `delete`, and `additionalDirectories`.
 
 The client **must answer** agent→client requests (`session/request_permission`, `fs/*`, `terminal/*`) when it advertises the matching capabilities — the agent waits for each reply inside the turn, and a client that abandons them stalls the turn until it disconnects.
+
+### Session modes
+
+`session/new` advertises three modes under `modes: {currentModeId, availableModes}` — `default`, `ask`, and `bypass` — and `session/set_mode` (`{sessionId, modeId}`) switches one session and emits a `session/update` `current_mode_update`. A mode is per-session state; it changes **who asks**, never what the tools do:
+
+| Mode | Permission behavior |
+|---|---|
+| `default` | `providers.acp.permission` decides (`never`, `mutating`, `always`) |
+| `ask` | every tool call asks, whatever the configured policy says |
+| `bypass` | no tool call asks |
+
+An unknown `modeId` is `-32602` and an unknown session `-32002`. A permission answer of **reject always** is remembered for that session's tool kind and refuses later calls of the kind without asking again — including after a mode switch that would otherwise stop asking.
 
 Turn lifecycle inside one `session/prompt`:
 

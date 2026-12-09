@@ -59,18 +59,18 @@ func (a *Agent) execToolCall(ctx context.Context, emit *emitter, call engine.Too
 		return a.finishTool(emit, call, fmt.Sprintf("malformed arguments: %s", call.Arguments), true)
 	}
 
-	if a.needsPermission(kind) {
-		if emit.sess.allowRules["deny:"+kind] {
-			return a.finishTool(emit, call, "user rejected the tool call (always)", true)
+	// A remembered "always reject" outranks the permission policy: a session
+	// that refused this kind once keeps refusing it without asking again.
+	if emit.sess.denies(kind) {
+		return a.finishTool(emit, call, "user rejected the tool call (always)", true)
+	}
+	if a.needsPermission(emit.sess, kind) && !sessAllows(emit.sess, kind) {
+		rejection, cancelled := a.requestPermission(ctx, emit, call, kind, rawInput)
+		if cancelled {
+			return "", toolCancelled
 		}
-		if !sessAllows(emit.sess, kind) {
-			rejection, cancelled := a.requestPermission(ctx, emit, call, kind, rawInput)
-			if cancelled {
-				return "", toolCancelled
-			}
-			if rejection != "" {
-				return a.finishTool(emit, call, rejection, true)
-			}
+		if rejection != "" {
+			return a.finishTool(emit, call, rejection, true)
 		}
 	}
 
@@ -112,8 +112,22 @@ func (a *Agent) finishToolContent(emit *emitter, call engine.ToolCall, text stri
 	return text, toolRan
 }
 
-// needsPermission applies providers.acp.permission policy.
-func (a *Agent) needsPermission(kind string) bool {
+// needsPermission answers whether this kind asks the client. The session's
+// own mode wins when it names one that changes the policy: `ask` asks for
+// every call, `bypass` never does, and `default` (or no mode) follows
+// providers.acp.permission.
+func (a *Agent) needsPermission(sess *acpSession, kind string) bool {
+	// session/set_mode writes the mode under a.mu from the connection's
+	// dispatch goroutine, so a prompt reads it under the same lock.
+	a.mu.Lock()
+	mode := sess.mode
+	a.mu.Unlock()
+	switch mode {
+	case modeAsk:
+		return true
+	case modeBypass:
+		return false
+	}
 	switch a.cfg.Providers.ACP.PermissionMode() {
 	case "always":
 		return true
@@ -123,6 +137,9 @@ func (a *Agent) needsPermission(kind string) bool {
 		return false
 	}
 }
+
+// denies reports a remembered reject-always for this kind.
+func (s *acpSession) denies(kind string) bool { return s.allowRules["deny:"+kind] }
 
 func mutatingKind(kind string) bool {
 	switch kind {

@@ -51,8 +51,11 @@ type acpSession struct {
 	history []engine.Message
 	// dirs accepts additionalDirectories per the advertised capability; the
 	// simulator does not interpret them beyond announcing them as MCP roots.
-	dirs       []string
-	allowRules map[string]bool // permission kind -> remembered always decisions
+	dirs []string
+	// mode is the session's ACP mode (session/set_mode); empty means the
+	// agent default, which follows providers.acp.permission.
+	mode       string
+	allowRules map[string]bool // permission kind -> remembered always/never decisions
 	turn       chan struct{}   // one-slot turn gate
 	mcp        *mcpSession     // nil when the session has no MCP servers
 }
@@ -141,6 +144,8 @@ func (a *Agent) dispatch(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 		return a.onSessionNew(ctx, msg.Params)
 	case methodSessionPrompt:
 		return a.onPrompt(ctx, msg)
+	case methodSessionSetMode:
+		return a.onSessionSetMode(msg.Params)
 	case methodSessionClose:
 		return a.onSessionClose(msg.Params)
 	case methodSessionDelete:
@@ -245,7 +250,10 @@ func (a *Agent) onSessionNew(ctx context.Context, params json.RawMessage) (any, 
 		allowRules: make(map[string]bool),
 		turn:       make(chan struct{}, 1),
 	}
-	result := map[string]any{"sessionId": sess.id}
+	result := map[string]any{
+		"sessionId": sess.id,
+		"modes":     sessionModes{CurrentModeID: modeDefault, AvailableModes: availableModes()},
+	}
 	if a.cfg.Providers.ACP.MCPEnabled() {
 		reports := a.connectFromSession(ctx, sess, p.MCPServers)
 		if len(reports) > 0 {
@@ -278,6 +286,35 @@ func (a *Agent) cancelSession(sessionID string) {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// onSessionSetMode switches one session's ACP mode. The choice is
+// per-session state: it changes which tool calls ask permission, never what
+// the simulated tools do.
+func (a *Agent) onSessionSetMode(params json.RawMessage) (any, *rpcError) {
+	var p setModeParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, rpcErr(codeInvalidParams, "invalid session/set_mode params: "+err.Error(), nil)
+	}
+	if !validMode(p.ModeID) {
+		return nil, rpcErr(codeInvalidParams, "unknown session mode: "+p.ModeID, nil)
+	}
+	sess, notFound := a.lookup(p.SessionID)
+	if notFound != nil {
+		return nil, notFound
+	}
+	a.mu.Lock()
+	sess.mode = p.ModeID
+	a.mu.Unlock()
+	a.logger.Info("acp: session mode set", "session", sess.id, "mode", p.ModeID)
+	a.conn.notify(methodSessionUpdate, sessionUpdate{
+		SessionID: sess.id,
+		Update: map[string]any{
+			"sessionUpdate": updateCurrentMode,
+			"currentModeId": p.ModeID,
+		},
+	})
+	return map[string]any{}, nil
 }
 
 func (a *Agent) onSessionClose(params json.RawMessage) (any, *rpcError) {

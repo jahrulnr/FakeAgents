@@ -27,6 +27,7 @@ const (
 	methodLogout            = "logout"
 	methodSessionNew        = "session/new"
 	methodSessionPrompt     = "session/prompt"
+	methodSessionSetMode    = "session/set_mode"
 	methodSessionClose      = "session/close"
 	methodSessionDelete     = "session/delete"
 	methodSessionCancel     = "session/cancel"
@@ -61,7 +62,48 @@ const (
 	updateToolCall       = "tool_call"
 	updateToolCallUpdate = "tool_call_update"
 	updateUsage          = "usage_update"
+	updateCurrentMode    = "current_mode_update"
 )
+
+// Session modes advertised on session/new and switched through
+// session/set_mode. `default` keeps the configured providers.acp.permission
+// policy; `ask` asks before every tool call; `bypass` never asks.
+const (
+	modeDefault = "default"
+	modeAsk     = "ask"
+	modeBypass  = "bypass"
+)
+
+// sessionModes is the session/new `modes` field — the ACP session mode state.
+type sessionModes struct {
+	CurrentModeID  string        `json:"currentModeId"`
+	AvailableModes []sessionMode `json:"availableModes"`
+}
+
+type sessionMode struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// availableModes is what every session advertises.
+func availableModes() []sessionMode {
+	return []sessionMode{
+		{ID: modeDefault, Name: "Default", Description: "Uses providers.acp.permission"},
+		{ID: modeAsk, Name: "Always ask", Description: "Asks permission before every tool call"},
+		{ID: modeBypass, Name: "Bypass permissions", Description: "Never asks"},
+	}
+}
+
+// validMode reports whether id is one of the advertised modes.
+func validMode(id string) bool {
+	for _, m := range availableModes() {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
 
 // Tool call statuses.
 const (
@@ -189,6 +231,12 @@ type contentBlock struct {
 // sessionIDParams covers cancel/close/delete style requests.
 type sessionIDParams struct {
 	SessionID string `json:"sessionId"`
+}
+
+// setModeParams is the client's session/set_mode request.
+type setModeParams struct {
+	SessionID string `json:"sessionId"`
+	ModeID    string `json:"modeId"`
 }
 
 // cancelRequestParams is the $/cancel_request notification payload.
