@@ -12,9 +12,10 @@ type contextKey struct{}
 
 // ToolInfo is a recorded harness tool declaration.
 type ToolInfo struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Schema      json.RawMessage `json:"schema,omitempty"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	Schema       json.RawMessage `json:"schema,omitempty"`
+	DeferLoading bool            `json:"defer_loading,omitempty"`
 }
 
 // Trace is mutable metadata for one in-flight request. It is safe for
@@ -23,24 +24,25 @@ type ToolInfo struct {
 type Trace struct {
 	mu sync.Mutex
 
-	RequestID string
-	Method    string
-	Path      string
-	Provider  string
-	Endpoint  string
-	Model     string
-	Scenario  string
-	Session   string
-	Stream    bool
-	Turn      int
-	Step      int
-	Tools     []ToolInfo
-	Status    int
-	TokensIn  int
-	TokensOut int
-	Start     time.Time
-	TTFT      time.Duration
-	Err       string
+	RequestID      string
+	Method         string
+	Path           string
+	Provider       string
+	Endpoint       string
+	Model          string
+	Scenario       string
+	Session        string
+	Stream         bool
+	Turn           int
+	Step           int
+	Tools          []ToolInfo
+	ToolReferences []string
+	Status         int
+	TokensIn       int
+	TokensOut      int
+	Start          time.Time
+	TTFT           time.Duration
+	Err            string
 }
 
 // NewTrace creates a trace positioned at start.
@@ -121,6 +123,16 @@ func (t *Trace) SetTools(tools []ToolInfo) {
 	t.Tools = append([]ToolInfo(nil), tools...)
 }
 
+// SetToolReferences records tool names referenced by tool_result blocks.
+func (t *Trace) SetToolReferences(references []string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ToolReferences = append([]string(nil), references...)
+}
+
 // SetStream records whether the request is streaming.
 func (t *Trace) SetStream(stream bool) {
 	if t == nil {
@@ -176,25 +188,26 @@ func (t *Trace) MarkTTFT(d time.Duration) {
 
 // Snapshot is an immutable trace record.
 type Snapshot struct {
-	RequestID  string     `json:"request_id"`
-	Time       time.Time  `json:"time"`
-	Method     string     `json:"method"`
-	Path       string     `json:"path"`
-	Provider   string     `json:"provider"`
-	Endpoint   string     `json:"endpoint"`
-	Model      string     `json:"model"`
-	Scenario   string     `json:"scenario"`
-	Session    string     `json:"session"`
-	Stream     bool       `json:"stream"`
-	Turn       int        `json:"turn"`
-	Step       int        `json:"step"`
-	Tools      []ToolInfo `json:"tools,omitempty"`
-	Status     int        `json:"status"`
-	TokensIn   int        `json:"tokens_in"`
-	TokensOut  int        `json:"tokens_out"`
-	DurationMS int64      `json:"duration_ms"`
-	TTFTMS     int64      `json:"ttft_ms"`
-	Error      string     `json:"error,omitempty"`
+	RequestID      string     `json:"request_id"`
+	Time           time.Time  `json:"time"`
+	Method         string     `json:"method"`
+	Path           string     `json:"path"`
+	Provider       string     `json:"provider"`
+	Endpoint       string     `json:"endpoint"`
+	Model          string     `json:"model"`
+	Scenario       string     `json:"scenario"`
+	Session        string     `json:"session"`
+	Stream         bool       `json:"stream"`
+	Turn           int        `json:"turn"`
+	Step           int        `json:"step"`
+	Tools          []ToolInfo `json:"tools,omitempty"`
+	ToolReferences []string   `json:"tool_references,omitempty"`
+	Status         int        `json:"status"`
+	TokensIn       int        `json:"tokens_in"`
+	TokensOut      int        `json:"tokens_out"`
+	DurationMS     int64      `json:"duration_ms"`
+	TTFTMS         int64      `json:"ttft_ms"`
+	Error          string     `json:"error,omitempty"`
 }
 
 // Snapshot returns an immutable copy.
@@ -205,25 +218,26 @@ func (t *Trace) Snapshot() Snapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return Snapshot{
-		RequestID:  t.RequestID,
-		Time:       t.Start,
-		Method:     t.Method,
-		Path:       t.Path,
-		Provider:   t.Provider,
-		Endpoint:   t.Endpoint,
-		Model:      t.Model,
-		Scenario:   t.Scenario,
-		Session:    t.Session,
-		Stream:     t.Stream,
-		Turn:       t.Turn,
-		Step:       t.Step,
-		Tools:      append([]ToolInfo(nil), t.Tools...),
-		Status:     t.Status,
-		TokensIn:   t.TokensIn,
-		TokensOut:  t.TokensOut,
-		DurationMS: time.Since(t.Start).Milliseconds(),
-		TTFTMS:     t.TTFT.Milliseconds(),
-		Error:      t.Err,
+		RequestID:      t.RequestID,
+		Time:           t.Start,
+		Method:         t.Method,
+		Path:           t.Path,
+		Provider:       t.Provider,
+		Endpoint:       t.Endpoint,
+		Model:          t.Model,
+		Scenario:       t.Scenario,
+		Session:        t.Session,
+		Stream:         t.Stream,
+		Turn:           t.Turn,
+		Step:           t.Step,
+		Tools:          append([]ToolInfo(nil), t.Tools...),
+		ToolReferences: append([]string(nil), t.ToolReferences...),
+		Status:         t.Status,
+		TokensIn:       t.TokensIn,
+		TokensOut:      t.TokensOut,
+		DurationMS:     time.Since(t.Start).Milliseconds(),
+		TTFTMS:         t.TTFT.Milliseconds(),
+		Error:          t.Err,
 	}
 }
 

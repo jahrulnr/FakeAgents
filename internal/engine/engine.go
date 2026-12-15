@@ -155,6 +155,23 @@ func (e *Engine) Generate(ctx context.Context, req *Request) (*Plan, error) {
 			RequestID: req.RequestID,
 		},
 	}
+	if compiled != nil {
+		if compiled.Spec.Respond.Job != nil {
+			jobPlan := &JobPlan{
+				States:   append([]string(nil), compiled.Spec.Respond.Job.States...),
+				Error:    compiled.Spec.Respond.Job.Error,
+				Progress: append([]float64(nil), compiled.Spec.Respond.Job.Progress...),
+			}
+			if compiled.Spec.Respond.Job.ExpiresIn != nil {
+				jobPlan.ExpiresIn = compiled.Spec.Respond.Job.ExpiresIn.D()
+			}
+			plan.Job = jobPlan
+		}
+		plan.Embedding = compiled.Spec.Respond.Embedding
+		plan.Rerank = compiled.Spec.Respond.Rerank
+		plan.Decision = compiled.Spec.Respond.Decision
+		plan.Extraction = compiled.Spec.Respond.Extraction
+	}
 
 	if compiled != nil && compiled.Type == scenario.TypeError {
 		apiErr := buildScenarioError(compiled.Spec.Respond.Error, req.Provider)
@@ -467,6 +484,21 @@ func mergeStepRespond(outer, step scenario.Respond) scenario.Respond {
 	}
 	if merged.UnknownTool == "" {
 		merged.UnknownTool = outer.UnknownTool
+	}
+	if merged.Job == nil {
+		merged.Job = outer.Job
+	}
+	if merged.Embedding == nil {
+		merged.Embedding = outer.Embedding
+	}
+	if merged.Rerank == nil {
+		merged.Rerank = outer.Rerank
+	}
+	if merged.Decision == nil {
+		merged.Decision = outer.Decision
+	}
+	if merged.Extraction == nil {
+		merged.Extraction = outer.Extraction
 	}
 	if merged.StepsMode == "" {
 		merged.StepsMode = outer.StepsMode
@@ -1243,6 +1275,43 @@ func (e *Engine) ResolveModel(provider, model string) (string, *apierr.Error) {
 	return "", apiErr
 }
 
+// Lookup returns the configured entry for id or an alias, case-insensitively, or nil.
+func (e *Engine) Lookup(id string) *config.Model {
+	id = strings.TrimSpace(id)
+	for i := range e.cfg.Models {
+		entry := &e.cfg.Models[i]
+		if strings.EqualFold(entry.ID, id) {
+			return entry
+		}
+		for _, alias := range entry.Aliases {
+			if strings.EqualFold(alias, id) {
+				return entry
+			}
+		}
+	}
+	return nil
+}
+
+// ResolveAnyModel applies strict model validation across every configured
+// model and returns the canonical id. OpenRouter routes serve models across
+// provider affinities.
+func (e *Engine) ResolveAnyModel(model string) (string, *apierr.Error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = e.cfg.Defaults.Model
+	}
+	if !e.cfg.Defaults.StrictModels {
+		return model, nil
+	}
+	if entry := e.Lookup(model); entry != nil {
+		return entry.ID, nil
+	}
+	apiErr := apierr.MustPreset(apierr.ProviderOpenAI, "model_not_found")
+	apiErr.Message = fmt.Sprintf("The model %q does not exist or you do not have access to it.", model)
+	apiErr.Param = "model"
+	return "", apiErr
+}
+
 func (e *Engine) findModel(provider, model string) *config.Model {
 	for i := range e.cfg.Models {
 		entry := &e.cfg.Models[i]
@@ -1292,6 +1361,26 @@ func (e *Engine) Models(provider string) []config.Model {
 		if model.AppliesTo(provider) {
 			out = append(out, model)
 		}
+	}
+	return out
+}
+
+// AllModels returns every configured model, ignoring provider affinity.
+func (e *Engine) AllModels() []config.Model {
+	return append([]config.Model(nil), e.cfg.Models...)
+}
+
+// ModelsFor returns models served by endpoint, optionally filtered by output modality.
+func (e *Engine) ModelsFor(endpoint, outputModality string) []config.Model {
+	out := make([]config.Model, 0, len(e.cfg.Models))
+	for _, model := range e.cfg.Models {
+		if !model.ModalityServed(endpoint) {
+			continue
+		}
+		if outputModality != "" && !model.OutputsModality(outputModality) {
+			continue
+		}
+		out = append(out, model)
 	}
 	return out
 }

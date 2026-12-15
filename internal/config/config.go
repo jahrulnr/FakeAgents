@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ type Config struct {
 	Debug                   Debug      `json:"debug" yaml:"debug"`
 	Encryption              Encryption `json:"encryption" yaml:"encryption"`
 	Responses               Responses  `json:"responses" yaml:"responses"`
+	Jobs                    Jobs       `json:"jobs" yaml:"jobs"`
 	Providers               Providers  `json:"providers" yaml:"providers"`
 
 	// Dir is the absolute directory of the configuration file. It is used to
@@ -224,14 +226,23 @@ type StructuredOutput struct {
 // Media configures deterministic media fixtures.
 type Media struct {
 	ImageFile     string            `json:"image_file,omitempty" yaml:"image_file,omitempty"`
+	VideoFile     string            `json:"video_file,omitempty" yaml:"video_file,omitempty"`
 	SpeechFiles   map[string]string `json:"speech_files,omitempty" yaml:"speech_files,omitempty"`
 	Transcription string            `json:"transcription,omitempty" yaml:"transcription,omitempty"`
+}
+
+// Modalities is the canonical input/output modality vocabulary.
+var Modalities = []string{"text", "image", "video", "speech", "transcription", "audio", "embeddings", "rerank", "decisions", "extraction"}
+
+// ValidModality reports whether name is a canonical modality.
+func ValidModality(name string) bool {
+	return slices.Contains(Modalities, name)
 }
 
 // Model is a catalog entry returned by GET /v1/models.
 type Model struct {
 	ID              string            `json:"id" yaml:"id"`
-	Provider        string            `json:"provider,omitempty" yaml:"provider,omitempty"` // openai | anthropic | both
+	Provider        string            `json:"provider,omitempty" yaml:"provider,omitempty"` // openai | anthropic | both | all | openrouter
 	DisplayName     string            `json:"display_name,omitempty" yaml:"display_name,omitempty"`
 	OwnedBy         string            `json:"owned_by,omitempty" yaml:"owned_by,omitempty"`
 	Created         int64             `json:"created,omitempty" yaml:"created,omitempty"`
@@ -241,6 +252,11 @@ type Model struct {
 	Aliases         []string          `json:"aliases,omitempty" yaml:"aliases,omitempty"`
 	Reasoning       bool              `json:"reasoning,omitempty" yaml:"reasoning,omitempty"`
 	Pricing         map[string]string `json:"pricing,omitempty" yaml:"pricing,omitempty"`
+
+	InputModalities  []string `json:"input_modalities,omitempty" yaml:"input_modalities,omitempty"`
+	OutputModalities []string `json:"output_modalities,omitempty" yaml:"output_modalities,omitempty"`
+	Endpoints        []string `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
+	Dimensions       int      `json:"dimensions,omitempty" yaml:"dimensions,omitempty"`
 }
 
 // HasCapability reports whether the catalog entry advertises a capability.
@@ -261,7 +277,142 @@ func (m Model) AppliesTo(provider string) bool {
 	if m.Provider == "" || m.Provider == "both" || m.Provider == "all" {
 		return true
 	}
+	if strings.EqualFold(m.Provider, "openrouter") {
+		return false
+	}
 	return strings.EqualFold(m.Provider, provider)
+}
+
+// WithDefaults returns the model with empty modality metadata derived from
+// its capabilities. Explicitly configured values always win.
+func (m Model) WithDefaults() Model {
+	out := m
+	if len(out.OutputModalities) == 0 {
+		chatLike := len(out.Capabilities) == 0 || out.HasCapability("chat") || out.HasCapability("tools") ||
+			out.HasCapability("vision") || out.HasCapability("structured_output") || out.HasCapability("reasoning")
+		if chatLike {
+			out.OutputModalities = []string{"text"}
+		} else {
+			for _, capability := range out.Capabilities {
+				modality := strings.ToLower(capability)
+				switch modality {
+				case "image", "video", "speech", "transcription", "embeddings", "rerank", "decisions", "extraction":
+					if !out.OutputsModality(modality) {
+						out.OutputModalities = append(out.OutputModalities, modality)
+					}
+				}
+			}
+		}
+	}
+	if len(out.InputModalities) == 0 {
+		out.InputModalities = []string{"text"}
+		if out.HasCapability("vision") {
+			out.InputModalities = append(out.InputModalities, "image")
+		}
+	}
+	if len(out.Endpoints) == 0 {
+		for _, modality := range []string{"text", "audio", "image", "video", "speech", "transcription", "embeddings", "rerank", "decisions", "extraction"} {
+			if !out.OutputsModality(modality) {
+				continue
+			}
+			var endpoints []string
+			switch modality {
+			case "text":
+				endpoints = []string{scenario.EndpointChat, scenario.EndpointResponses, scenario.EndpointMessages}
+			case "audio":
+				endpoints = []string{scenario.EndpointChat}
+			case "image":
+				endpoints = []string{scenario.EndpointImages}
+			case "video":
+				endpoints = []string{scenario.EndpointVideos}
+			case "speech":
+				endpoints = []string{scenario.EndpointSpeech}
+			case "transcription":
+				endpoints = []string{scenario.EndpointTranscription}
+			case "embeddings":
+				endpoints = []string{scenario.EndpointEmbeddings}
+			case "rerank":
+				endpoints = []string{scenario.EndpointRerank}
+			case "decisions":
+				endpoints = []string{scenario.EndpointDecisions, scenario.EndpointSystemOne}
+			case "extraction":
+				endpoints = []string{scenario.EndpointExtractions}
+			}
+			for _, endpoint := range endpoints {
+				if !out.ModalityServed(endpoint) {
+					out.Endpoints = append(out.Endpoints, endpoint)
+				}
+			}
+		}
+	}
+	if out.Dimensions == 0 && out.OutputsModality("embeddings") {
+		out.Dimensions = 8
+	}
+	return out
+}
+
+// OutputsModality reports whether the model produces modality.
+func (m Model) OutputsModality(modality string) bool {
+	for _, value := range m.OutputModalities {
+		if strings.EqualFold(value, modality) {
+			return true
+		}
+	}
+	return false
+}
+
+// ModalityServed reports whether the model is served by endpoint. Async job
+// routes are lifecycle surfaces of their base modality endpoint, not separate
+// model capabilities.
+func (m Model) ModalityServed(endpoint string) bool {
+	capabilityEndpoint := endpoint
+	switch endpoint {
+	case scenario.EndpointImagesJobs, scenario.EndpointImagesJob, scenario.EndpointImagesContent:
+		capabilityEndpoint = scenario.EndpointImages
+	case scenario.EndpointVideo, scenario.EndpointVideoContent:
+		capabilityEndpoint = scenario.EndpointVideos
+	case scenario.EndpointSpeechJobs, scenario.EndpointSpeechJob, scenario.EndpointSpeechContent:
+		capabilityEndpoint = scenario.EndpointSpeech
+	}
+	for _, value := range m.Endpoints {
+		if strings.EqualFold(value, endpoint) || strings.EqualFold(value, capabilityEndpoint) {
+			return true
+		}
+	}
+	return false
+}
+
+// EndpointPath returns the OpenRouter request path for a canonical endpoint,
+// or an empty string when the endpoint has no OpenRouter path.
+func EndpointPath(endpoint string) string {
+	switch endpoint {
+	case scenario.EndpointChat:
+		return "/api/v1/chat/completions"
+	case scenario.EndpointResponses:
+		return "/api/v1/responses"
+	case scenario.EndpointMessages:
+		return "/api/v1/messages"
+	case scenario.EndpointImages:
+		return "/api/v1/images"
+	case scenario.EndpointVideos:
+		return "/api/v1/videos"
+	case scenario.EndpointSpeech:
+		return "/api/v1/audio/speech"
+	case scenario.EndpointTranscription:
+		return "/api/v1/audio/transcriptions"
+	case scenario.EndpointEmbeddings:
+		return "/api/v1/embeddings"
+	case scenario.EndpointRerank:
+		return "/api/v1/rerank"
+	case scenario.EndpointDecisions:
+		return "/api/alpha/decisions"
+	case scenario.EndpointSystemOne:
+		return "/api/v1/systemone"
+	case scenario.EndpointExtractions:
+		return "/api/alpha/extractions"
+	default:
+		return ""
+	}
 }
 
 // RateLimit configures request and token throttling.
@@ -304,6 +455,13 @@ type Encryption struct {
 // ValidateReplayEnabled reports the default true behavior.
 func (e Encryption) ValidateReplayEnabled() bool {
 	return e.ValidateReplay == nil || *e.ValidateReplay
+}
+
+// Jobs configures asynchronous media job lifecycle simulation.
+type Jobs struct {
+	StepDelay    duration.Duration `json:"step_delay,omitempty" yaml:"step_delay,omitempty"`
+	ExpiresAfter duration.Duration `json:"expires_after,omitempty" yaml:"expires_after,omitempty"`
+	MaxEntries   int               `json:"max_entries,omitempty" yaml:"max_entries,omitempty"`
 }
 
 // Responses configures the Responses API store.
@@ -539,6 +697,10 @@ func Default() *Config {
 			Store:      new(true),
 			TTL:        duration.Duration(time.Hour),
 			MaxEntries: 1000,
+		},
+		Jobs: Jobs{
+			ExpiresAfter: duration.Duration(24 * time.Hour),
+			MaxEntries:   200,
 		},
 		Providers: Providers{
 			OpenAI: OpenAI{
@@ -827,6 +989,60 @@ func defaultModels() []Model {
 			MaxOutputTokens: 32000, Reasoning: true,
 			Capabilities: []string{"chat", "tools", "vision", "reasoning", "prompt_caching"},
 		},
+		{
+			ID: "fake-image", Provider: "openrouter", DisplayName: "Fake Image",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
+			InputModalities: []string{"text", "image"}, OutputModalities: []string{"image"},
+			Endpoints: []string{scenario.EndpointImages},
+		},
+		{
+			ID: "fake-video", Provider: "openrouter", DisplayName: "Fake Video",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
+			InputModalities: []string{"text", "image"}, OutputModalities: []string{"video"},
+			Endpoints: []string{scenario.EndpointVideos},
+		},
+		{
+			ID: "fake-tts", Provider: "openrouter", DisplayName: "Fake TTS",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
+			InputModalities: []string{"text"}, OutputModalities: []string{"speech"},
+			Endpoints: []string{scenario.EndpointSpeech},
+		},
+		{
+			ID: "fake-stt", Provider: "openrouter", DisplayName: "Fake STT",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
+			InputModalities: []string{"audio"}, OutputModalities: []string{"transcription"},
+			Endpoints: []string{scenario.EndpointTranscription},
+		},
+		{
+			ID: "fake-embed", Provider: "openrouter", DisplayName: "Fake Embed",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 8192, MaxOutputTokens: 1024,
+			InputModalities: []string{"text"}, OutputModalities: []string{"embeddings"},
+			Endpoints: []string{scenario.EndpointEmbeddings}, Dimensions: 8,
+		},
+		{
+			ID: "fake-rerank", Provider: "openrouter", DisplayName: "Fake Rerank",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 8192, MaxOutputTokens: 1024,
+			InputModalities: []string{"text"}, OutputModalities: []string{"rerank"},
+			Endpoints: []string{scenario.EndpointRerank},
+		},
+		{
+			ID: "fake-decide", Provider: "openrouter", DisplayName: "Fake Decide",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
+			InputModalities: []string{"text", "image"}, OutputModalities: []string{"decisions"},
+			Endpoints: []string{scenario.EndpointDecisions, scenario.EndpointSystemOne},
+		},
+		{
+			ID: "fake-extract", Provider: "openrouter", DisplayName: "Fake Extract",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
+			InputModalities: []string{"text", "image"}, OutputModalities: []string{"extraction"},
+			Endpoints: []string{scenario.EndpointExtractions},
+		},
+		{
+			ID: "fake-audio-chat", Provider: "openrouter", DisplayName: "Fake Audio Chat",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 128000, MaxOutputTokens: 16384,
+			InputModalities: []string{"text", "audio"}, OutputModalities: []string{"text", "audio"},
+			Endpoints: []string{scenario.EndpointChat},
+		},
 	}
 }
 
@@ -836,6 +1052,10 @@ func (c *Config) Validate() error {
 	var problems []string
 	add := func(format string, args ...any) {
 		problems = append(problems, fmt.Sprintf(format, args...))
+	}
+
+	for i := range c.Models {
+		c.Models[i] = c.Models[i].WithDefaults()
 	}
 
 	if c.Server.Port < 0 || c.Server.Port > 65535 {
@@ -896,7 +1116,7 @@ func (c *Config) Validate() error {
 			add("required_headers[%d].name %q is not a valid header name", i, rule.Name)
 		}
 		for _, endpoint := range rule.Endpoints {
-			if !knownEndpoint(endpoint) {
+			if !scenario.ValidEndpoint(endpoint) {
 				add("required_headers[%d].endpoints contains unknown endpoint %q", i, endpoint)
 			}
 		}
@@ -1032,6 +1252,15 @@ func (c *Config) Validate() error {
 			add("rate_limit requires requests_per_minute or tokens_per_minute when enabled")
 		}
 	}
+	if c.Jobs.StepDelay.D() < 0 {
+		add("jobs.step_delay must be >= 0")
+	}
+	if c.Jobs.ExpiresAfter.D() < 0 {
+		add("jobs.expires_after must be >= 0")
+	}
+	if c.Jobs.MaxEntries < 1 {
+		add("jobs.max_entries must be >= 1")
+	}
 	if c.Responses.TTL.D() < 0 {
 		add("responses.ttl must be >= 0")
 	}
@@ -1059,10 +1288,31 @@ func (c *Config) Validate() error {
 				add("models[%d].pricing.%s must be a non-negative decimal string", i, unit)
 			}
 		}
+		for _, modality := range model.InputModalities {
+			if !ValidModality(modality) {
+				add("models[%d].input_modalities contains unknown modality %q (known: %s)", i, modality, strings.Join(Modalities, ", "))
+			}
+		}
+		for _, modality := range model.OutputModalities {
+			if !ValidModality(modality) {
+				add("models[%d].output_modalities contains unknown modality %q (known: %s)", i, modality, strings.Join(Modalities, ", "))
+			}
+		}
+		for _, endpoint := range model.Endpoints {
+			if !scenario.ValidEndpoint(endpoint) {
+				add("models[%d].endpoints contains unknown endpoint %q", i, endpoint)
+			}
+		}
+		if model.Dimensions < 0 {
+			add("models[%d].dimensions must be >= 0", i)
+		}
+		if model.OutputsModality("embeddings") && (model.Dimensions < 1 || model.Dimensions > 3072) {
+			add("models[%d].dimensions must be between 1 and 3072 for an embeddings model", i)
+		}
 		switch strings.ToLower(model.Provider) {
-		case "", "openai", "anthropic", "both", "all":
+		case "", "openai", "anthropic", "both", "all", "openrouter":
 		default:
-			add("models[%d].provider must be openai, anthropic, or both", i)
+			add("models[%d].provider must be openai, anthropic, both, all, or openrouter", i)
 		}
 	}
 
@@ -1082,15 +1332,6 @@ func (c *Config) Validate() error {
 		return &ValidationError{Problems: problems}
 	}
 	return nil
-}
-
-func knownEndpoint(endpoint string) bool {
-	switch endpoint {
-	case scenario.EndpointChat, scenario.EndpointResponses, scenario.EndpointMessages, scenario.EndpointCount, scenario.EndpointModels, scenario.EndpointImageGeneration, scenario.EndpointImageEdit, scenario.EndpointSpeech, scenario.EndpointTranscription, scenario.EndpointACPPrompt:
-		return true
-	default:
-		return false
-	}
 }
 
 // ValidationError aggregates configuration problems.

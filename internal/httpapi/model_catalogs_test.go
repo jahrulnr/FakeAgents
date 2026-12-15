@@ -25,13 +25,13 @@ func catalogServer(t *testing.T) *testServer {
 
 func TestOpenRouterModelCatalog(t *testing.T) {
 	server := catalogServer(t)
-	res, body := server.get(t, "/api/v1/models?limit=1", nil)
+	res, body := server.get(t, "/api/v1/models?limit=3", nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d: %s", res.StatusCode, body)
 	}
 	page := decodeMap(t, body)
 	data := page["data"].([]any)
-	if len(data) != 1 || page["total_count"] != float64(2) {
+	if len(data) != 3 || page["total_count"] != float64(4) {
 		t.Fatalf("unexpected first page: %v", page)
 	}
 	next := page["links"].(map[string]any)["next"].(string)
@@ -40,11 +40,11 @@ func TestOpenRouterModelCatalog(t *testing.T) {
 		t.Fatalf("next page status = %d: %s", res.StatusCode, body)
 	}
 	second := decodeMap(t, body)
-	if second["data"].([]any)[0].(map[string]any)["id"] != "fake-lab/pro" || second["links"].(map[string]any)["next"] != nil {
+	if second["data"].([]any)[0].(map[string]any)["id"] != "fake-claude-pro" || second["links"].(map[string]any)["next"] != nil {
 		t.Fatalf("unexpected final page: %v", second)
 	}
 
-	res, body = server.get(t, "/api/v1/models?supported_parameters=tools,reasoning", nil)
+	res, body = server.get(t, "/api/v1/models?supported_parameters=tools,reasoning,structured_outputs", nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("filtered page status = %d: %s", res.StatusCode, body)
 	}
@@ -137,8 +137,8 @@ func TestCatalogModelLimitsApplyToChat(t *testing.T) {
 	}{
 		{"hello", nil, ""},
 		{strings.Repeat("abcd ", 100), nil, "context_length_exceeded"},
-		{"hello", map[string]any{"max_tokens": 33}, "invalid_parameter"},
-		{"hello", map[string]any{"tools": []any{map[string]any{"type": "function", "function": map[string]any{"name": "get_weather"}}}}, "unsupported_parameter"},
+		{"hello", map[string]any{"max_tokens": 33}, "invalid_request"},
+		{"hello", map[string]any{"tools": []any{map[string]any{"type": "function", "function": map[string]any{"name": "get_weather"}}}}, "invalid_request"},
 	} {
 		req := map[string]any{"model": "fake-lab/text", "messages": []any{map[string]any{"role": "user", "content": tt.input}}}
 		maps.Copy(req, tt.extra)
@@ -149,8 +149,29 @@ func TestCatalogModelLimitsApplyToChat(t *testing.T) {
 			}
 			continue
 		}
-		if res.StatusCode != http.StatusBadRequest || errorCode(t, decodeMap(t, body)) != tt.code {
+		if res.StatusCode != http.StatusBadRequest || openRouterErrorType(t, decodeMap(t, body)) != tt.code {
 			t.Errorf("expected %s, got %d: %s", tt.code, res.StatusCode, body)
 		}
+	}
+}
+
+func TestOpenRouterImageCatalogP4Bounds(t *testing.T) {
+	server := newServer(t, nil)
+	res, body := server.get(t, "/api/v1/images/models", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %s", res.StatusCode, body)
+	}
+	data := decodeMap(t, body)["data"].([]any)
+	if len(data) == 0 {
+		t.Fatal("image catalog is empty")
+	}
+	parameters := data[0].(map[string]any)["supported_parameters"].(map[string]any)
+	n := parameters["n"].(map[string]any)
+	references := parameters["input_references"].(map[string]any)
+	if n["min"] != float64(1) || n["max"] != float64(10) {
+		t.Fatalf("n bounds = %v", n)
+	}
+	if references["min"] != float64(0) || references["max"] != float64(16) {
+		t.Fatalf("input_references bounds = %v", references)
 	}
 }

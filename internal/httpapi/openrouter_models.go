@@ -1,20 +1,18 @@
 package httpapi
 
 import (
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/jahrulnr/fakeagents/internal/apierr"
 	"github.com/jahrulnr/fakeagents/internal/config"
 	"github.com/jahrulnr/fakeagents/internal/httpx"
 )
 
 func (s *Server) openRouterModels(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	entries := s.engine.Models(apierr.ProviderOpenAI)
+	entries := s.engine.AllModels()
 	limit := len(entries)
 	if query.Has("offset") {
 		limit = 500
@@ -36,20 +34,52 @@ func (s *Server) openRouterModels(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = value
 	}
-	parameters := strings.Split(query.Get("supported_parameters"), ",")
-	modalities := strings.Split(query.Get("output_modalities"), ",")
-	data := make([]map[string]any, 0, len(entries))
-	if query.Get("output_modalities") == "" || slices.Contains(modalities, "all") || slices.Contains(modalities, "text") {
-		for _, entry := range entries {
-			supported := openRouterParameters(entry)
-			if slices.ContainsFunc(parameters, func(param string) bool {
-				param = strings.TrimSpace(param)
-				return param != "" && !slices.Contains(supported, param)
-			}) {
+
+	allModalities := false
+	modalities := map[string]bool{}
+	if raw := query.Get("output_modalities"); raw == "" {
+		modalities["text"] = true
+	} else {
+		for value := range strings.SplitSeq(raw, ",") {
+			value = strings.ToLower(strings.TrimSpace(value))
+			if value == "" {
 				continue
 			}
-			data = append(data, openRouterModel(entry, supported))
+			if value == "all" {
+				allModalities = true
+				continue
+			}
+			if !config.ValidModality(value) {
+				openRouterModelError(w, http.StatusBadRequest, "output_modalities contains unknown modality "+strconv.Quote(value)+".")
+				return
+			}
+			modalities[value] = true
 		}
+	}
+
+	parameters := strings.Split(query.Get("supported_parameters"), ",")
+	data := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		if !allModalities {
+			matched := false
+			for modality := range modalities {
+				if entry.OutputsModality(modality) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		supported := openRouterParameters(entry)
+		if slices.ContainsFunc(parameters, func(param string) bool {
+			param = strings.TrimSpace(param)
+			return param != "" && !slices.Contains(supported, param)
+		}) {
+			continue
+		}
+		data = append(data, openRouterModel(entry, supported))
 	}
 	total := len(data)
 	offset = min(offset, total)
@@ -67,17 +97,19 @@ func (s *Server) openRouterModels(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) openRouterModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	for _, entry := range s.engine.Models(apierr.ProviderOpenAI) {
-		if entry.ID == id {
-			_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": openRouterModel(entry, openRouterParameters(entry))})
-			return
-		}
+	if entry := s.engine.Lookup(id); entry != nil {
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": openRouterModel(*entry, openRouterParameters(*entry))})
+		return
 	}
 	openRouterModelError(w, http.StatusNotFound, "Model not found.")
 }
 
 func openRouterParameters(model config.Model) []string {
-	params := []string{"max_tokens", "stop"}
+	params := []string{}
+	if !model.OutputsModality("text") {
+		return params
+	}
+	params = append(params, "max_tokens", "stop")
 	if model.HasCapability("tools") {
 		params = append(params, "tools", "tool_choice")
 	}
@@ -91,26 +123,41 @@ func openRouterParameters(model config.Model) []string {
 }
 
 func openRouterModel(model config.Model, params []string) map[string]any {
-	input := catalogInputModalities(model)
+	input := append([]string(nil), model.InputModalities...)
+	output := append([]string(nil), model.OutputModalities...)
 	name := model.DisplayName
 	if name == "" {
 		name = model.ID
 	}
-	pricing := map[string]string{"prompt": "0", "completion": "0"}
-	maps.Copy(pricing, model.Pricing)
+	pricing := catalogPricing(model)
 	return map[string]any{
 		"id": model.ID, "canonical_slug": model.ID, "name": name, "created": model.Created,
 		"description": "Simulated model served by FakeAgents.", "context_length": model.ContextWindow,
 		"architecture": map[string]any{
-			"modality": strings.Join(input, "+") + "->text", "input_modalities": input, "output_modalities": []string{"text"},
+			"modality":         strings.Join(input, "+") + "->" + strings.Join(output, "+"),
+			"input_modalities": input, "output_modalities": output,
 			"tokenizer": nil, "instruct_type": nil,
 		},
 		"top_provider": map[string]any{
 			"context_length": model.ContextWindow, "max_completion_tokens": model.MaxOutputTokens, "is_moderated": false,
 		},
 		"pricing": pricing, "supported_parameters": params, "per_request_limits": nil, "default_parameters": nil,
-		"endpoints": []string{"/api/v1/chat/completions"},
+		"endpoints": openRouterEndpointPaths(model),
 	}
+}
+
+func openRouterEndpointPaths(model config.Model) []string {
+	paths := make([]string, 0, len(model.Endpoints))
+	seen := make(map[string]bool, len(model.Endpoints))
+	for _, endpoint := range model.Endpoints {
+		path := config.EndpointPath(endpoint)
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		paths = append(paths, path)
+	}
+	return paths
 }
 
 func openRouterModelError(w http.ResponseWriter, status int, message string) {

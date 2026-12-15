@@ -22,6 +22,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/observe"
 	"github.com/jahrulnr/fakeagents/internal/provider/shared"
 	"github.com/jahrulnr/fakeagents/internal/ratelimit"
+	"github.com/jahrulnr/fakeagents/internal/scenario"
 	"github.com/jahrulnr/fakeagents/internal/session"
 	"github.com/jahrulnr/fakeagents/internal/sse"
 	"github.com/jahrulnr/fakeagents/internal/wire"
@@ -77,10 +78,41 @@ func New(deps Deps) *Handler {
 	}
 }
 
+type messagesMode struct {
+	envelopeProvider string
+	resolve          func(string) (string, *apierr.Error)
+	requireVersion   bool
+	requireMaxTokens bool
+	endpoint         string
+}
+
 // Messages handles POST /v1/messages.
 func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
+	h.messages(w, r, messagesMode{
+		envelopeProvider: apierr.ProviderAnthropic,
+		resolve: func(model string) (string, *apierr.Error) {
+			return h.engine.ResolveModel(apierr.ProviderAnthropic, model)
+		},
+		requireVersion:   true,
+		requireMaxTokens: true,
+		endpoint:         scenario.EndpointMessages,
+	})
+}
+
+// OpenRouterMessages handles POST /api/v1/messages.
+func (h *Handler) OpenRouterMessages(w http.ResponseWriter, r *http.Request) {
+	h.messages(w, r, messagesMode{
+		envelopeProvider: apierr.ProviderAnthropic,
+		resolve:          h.engine.ResolveAnyModel,
+		requireVersion:   false,
+		requireMaxTokens: false,
+		endpoint:         scenario.EndpointMessages,
+	})
+}
+
+func (h *Handler) messages(w http.ResponseWriter, r *http.Request, mode messagesMode) {
 	opts := h.options()
-	if !h.checkVersion(w, r, opts) {
+	if mode.requireVersion && !h.checkVersion(w, r, opts) {
 		return
 	}
 	raw, apiErr := httpx.ReadBody(w, r, h.cfg.Server.MaxBodyBytes)
@@ -101,7 +133,7 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 		userID = body.Metadata.UserID
 	}
 	sessionKey, turn, turnSet := shared.Session(h.cfg, r, h.sessions, userID)
-	req, apiErr := buildMessagesRequest(h.cfg, h.sealer, &body, rawMap, cacheHint, shared.RequestID(r), sessionKey, turn, turnSet, true)
+	req, apiErr := buildMessagesRequest(h.cfg, h.sealer, &body, rawMap, cacheHint, shared.RequestID(r), sessionKey, turn, turnSet, mode.requireMaxTokens)
 	if apiErr != nil {
 		h.fail(w, r, opts, apiErr)
 		return
@@ -109,26 +141,27 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 	req.Headers = r.Header
 	req.RawBody = raw
 	shared.RecordTools(r, h.cfg.Debug.RecordToolsEnabled(), req.Tools)
+	shared.RecordToolReferences(r, h.cfg.Debug.RecordToolsEnabled(), req.Messages)
 
-	model, apiErr := h.engine.ResolveModel(apierr.ProviderAnthropic, req.Model)
+	model, apiErr := mode.resolve(req.Model)
 	if apiErr != nil {
 		h.fail(w, r, opts, apiErr)
 		return
 	}
 	req.Model = model
-	shared.Record(r, apierr.ProviderAnthropic, "messages", model, "", sessionKey, turn, body.Stream)
+	shared.Record(r, mode.envelopeProvider, mode.endpoint, model, "", sessionKey, turn, body.Stream)
 
 	requestLimit := ratelimit.DecisionFrom(r.Context())
 	tokenLimit := h.limiter.AdmitTokens(sessionKey, h.engine.CountInputTokens(req))
 	if !tokenLimit.Allowed {
-		wire.SetRateLimitHeaders(w, apierr.ProviderAnthropic, requestLimit, tokenLimit)
+		wire.SetRateLimitHeaders(w, mode.envelopeProvider, requestLimit, tokenLimit)
 		apiErr := apierr.MustPreset(apierr.ProviderAnthropic, "rate_limit")
 		apiErr.RetryAfter = tokenLimit.RetryAfter
 		h.fail(w, r, opts, apiErr)
 		return
 	}
 	if h.cfg.RateLimit.HeadersEnabled() {
-		wire.SetRateLimitHeaders(w, apierr.ProviderAnthropic, requestLimit, tokenLimit)
+		wire.SetRateLimitHeaders(w, mode.envelopeProvider, requestLimit, tokenLimit)
 	}
 
 	plan, err := h.engine.Generate(r.Context(), req)
@@ -136,7 +169,7 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 		h.failGenerate(w, r, opts, err)
 		return
 	}
-	shared.Record(r, apierr.ProviderAnthropic, "messages", plan.Model, plan.Meta.Scenario, sessionKey, plan.Meta.Turn, body.Stream)
+	shared.Record(r, mode.envelopeProvider, mode.endpoint, plan.Model, plan.Meta.Scenario, sessionKey, plan.Meta.Turn, body.Stream)
 	shared.RecordStep(r, plan.Meta.Step)
 	shared.RecordUsage(r, plan.Usage.InputTokens+plan.Usage.CachedTokens+plan.Usage.CacheWriteTokens, plan.Usage.OutputTokens)
 
@@ -579,6 +612,7 @@ func (h *Handler) options() wire.Options {
 	return wire.Options{
 		Provider:   apierr.ProviderAnthropic,
 		APIVersion: h.cfg.Providers.Anthropic.APIVersion,
+		Envelope:   wire.EnvelopeAnthropic,
 	}
 }
 

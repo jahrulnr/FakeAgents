@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -19,6 +20,11 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/httpx"
 	"github.com/jahrulnr/fakeagents/internal/scenario"
 	"github.com/jahrulnr/fakeagents/internal/sse"
+)
+
+var (
+	errImageFixtureRead   = errors.New("image fixture unreadable")
+	errImageFixtureDecode = errors.New("image fixture undecodable")
 )
 
 type imageRequest struct {
@@ -137,6 +143,59 @@ func (h *Handler) ImageEdit(w http.ResponseWriter, r *http.Request) {
 	h.renderImage(w, r, req, raw, scenario.EndpointImageEdit)
 }
 
+// encodeGeneratedImage renders the deterministic image fixture or generated
+// colour shared by the OpenAI and OpenRouter image routes.
+func (h *Handler) encodeGeneratedImage(prompt string, width, height int, background, outputFormat string, outputCompression int) ([]byte, error) {
+	pixels := image.NewNRGBA(image.Rect(0, 0, width, height))
+	if path := h.cfg.Media.ImageFile; path != "" {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(h.cfg.Dir, path)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, errImageFixtureRead
+		}
+		fixture, _, err := image.Decode(file)
+		_ = file.Close()
+		if err != nil || fixture.Bounds().Empty() {
+			return nil, errImageFixtureDecode
+		}
+		bounds := fixture.Bounds()
+		for y := range height {
+			for x := range width {
+				pixels.Set(x, y, fixture.At(bounds.Min.X+x*bounds.Dx()/width, bounds.Min.Y+y*bounds.Dy()/height))
+			}
+		}
+	} else {
+		hash := sha256.Sum256([]byte(prompt))
+		fill := color.NRGBA{R: hash[0], G: hash[1], B: hash[2], A: 255}
+		if background == "transparent" {
+			fill.A = 0
+		}
+		for i := 0; i < len(pixels.Pix); i += 4 {
+			pixels.Pix[i] = fill.R
+			pixels.Pix[i+1] = fill.G
+			pixels.Pix[i+2] = fill.B
+			pixels.Pix[i+3] = fill.A
+		}
+	}
+	var buffer bytes.Buffer
+	var err error
+	if outputFormat == "png" {
+		err = png.Encode(&buffer, pixels)
+	} else {
+		quality := outputCompression
+		if quality < 0 {
+			quality = 75
+		}
+		err = jpeg.Encode(&buffer, pixels, &jpeg.Options{Quality: quality})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
+}
+
 func (h *Handler) renderImage(w http.ResponseWriter, r *http.Request, req imageRequest, raw map[string]any, endpoint string) {
 	if strings.TrimSpace(req.Prompt) == "" {
 		h.mediaError(w, r, "prompt", "prompt is required.")
@@ -208,53 +267,18 @@ func (h *Handler) renderImage(w http.ResponseWriter, r *http.Request, req imageR
 		h.writeRaw(w, plan)
 		return
 	}
-	pixels := image.NewNRGBA(image.Rect(0, 0, width, height))
-	if path := h.cfg.Media.ImageFile; path != "" {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(h.cfg.Dir, path)
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			h.fixtureError(w, r, "Unable to read image fixture.")
-			return
-		}
-		fixture, _, err := image.Decode(file)
-		_ = file.Close()
-		if err != nil || fixture.Bounds().Empty() {
-			h.fixtureError(w, r, "Unable to decode image fixture.")
-			return
-		}
-		bounds := fixture.Bounds()
-		for y := 0; y < height; y++ {
-			for x := 0; x < width; x++ {
-				pixels.Set(x, y, fixture.At(bounds.Min.X+x*bounds.Dx()/width, bounds.Min.Y+y*bounds.Dy()/height))
-			}
-		}
-	} else {
-		hash := sha256.Sum256([]byte(req.Prompt))
-		fill := color.NRGBA{R: hash[0], G: hash[1], B: hash[2], A: 255}
-		if req.Background == "transparent" {
-			fill.A = 0
-		}
-		for i := 0; i < len(pixels.Pix); i += 4 {
-			pixels.Pix[i] = fill.R
-			pixels.Pix[i+1] = fill.G
-			pixels.Pix[i+2] = fill.B
-			pixels.Pix[i+3] = fill.A
-		}
-	}
-	var buffer bytes.Buffer
-	var err error
-	if req.OutputFormat == "png" {
-		err = png.Encode(&buffer, pixels)
-	} else {
-		err = jpeg.Encode(&buffer, pixels, nil)
-	}
+	imageBytes, err := h.encodeGeneratedImage(req.Prompt, width, height, req.Background, req.OutputFormat, -1)
 	if err != nil {
-		h.mediaError(w, r, "output_format", "Image encoding failed.")
+		if errors.Is(err, errImageFixtureRead) {
+			h.fixtureError(w, r, "Unable to read image fixture.")
+		} else if errors.Is(err, errImageFixtureDecode) {
+			h.fixtureError(w, r, "Unable to decode image fixture.")
+		} else {
+			h.mediaError(w, r, "output_format", "Image encoding failed.")
+		}
 		return
 	}
-	encoded := base64.StdEncoding.EncodeToString(buffer.Bytes())
+	encoded := base64.StdEncoding.EncodeToString(imageBytes)
 	data := make([]map[string]any, count)
 	for i := range data {
 		data[i] = map[string]any{"b64_json": encoded}

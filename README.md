@@ -195,9 +195,43 @@ print(message.content[0].text)
 | Anthropic models | `GET` | `/v1/models`, `/v1/models/{id}` | — |
 | OpenRouter-style model catalog | `GET` | `/api/v1/models`, `/api/v1/model/{id}` | — |
 | OpenRouter-style generation | `POST` | `/api/v1/chat/completions`, `/api/v1/responses` | SSE + `[DONE]` |
+| OpenRouter-style Messages | `POST` | `/api/v1/messages` | named SSE events |
+| OpenRouter conversational audio | `POST` | `/api/v1/chat/completions` with `modalities` containing `audio` | audio transcript/data SSE + `[DONE]` |
+| OpenRouter images | `POST`, `GET` | `/api/v1/images`, `/api/v1/images/generations`, `/api/v1/images/jobs`, `/api/v1/images/jobs/{id}`, `/api/v1/images/jobs/{id}/content`, `/api/v1/images/models` | raw JSON SSE + `[DONE]` for streamed generation |
+| OpenRouter videos | `POST`, `GET` | `/api/v1/videos`, `/api/v1/videos/{id}`, `/api/v1/videos/{id}/content`, `/api/v1/videos/models` | asynchronous job polling |
+| OpenRouter speech | `POST`, `GET` | `/api/v1/audio/speech`, `/api/v1/audio/speech/jobs`, `/api/v1/audio/speech/jobs/{id}`, `/api/v1/audio/speech/jobs/{id}/content`, `/api/v1/audio/speech/models` | binary audio or asynchronous job polling |
+| OpenRouter transcription | `POST`, `GET` | `/api/v1/audio/transcriptions`, `/api/v1/audio/transcriptions/models` | — |
+| OpenRouter embeddings | `POST`, `GET` | `/api/v1/embeddings`, `/api/v1/embeddings/models` | — |
+| OpenRouter rerank | `POST`, `GET` | `/api/v1/rerank`, `/api/v1/rerank/models` | — |
+| OpenRouter Decisions / System One (alpha) | `POST` | `/api/alpha/decisions`, `/api/v1/systemone` | — |
+| OpenRouter Extractions (alpha) | `POST` | `/api/alpha/extractions` | — |
 | Models.dev registry for OpenCode | `GET` | `/api.json` | — |
 
 `/v1/models` is shared by both providers. FakeAgents dispatches to Anthropic when `x-api-key` or `anthropic-version` is present, otherwise to OpenAI.
+
+### OpenRouter fixture models and errors
+
+The default catalog includes nine OpenRouter-only fixture models. They are never selected as native OpenAI or Anthropic models, but strict OpenRouter routes resolve them across provider affinities.
+
+| Model | Input modalities | Output modalities | Surface |
+|---|---|---|---|
+| `fake-image` | text, image | image | `/api/v1/images` and image jobs |
+| `fake-video` | text, image | video | `/api/v1/videos` |
+| `fake-tts` | text | speech | `/api/v1/audio/speech` and speech jobs |
+| `fake-stt` | audio | transcription | `/api/v1/audio/transcriptions` |
+| `fake-embed` | text | embeddings | `/api/v1/embeddings` (8 dimensions) |
+| `fake-rerank` | text | rerank | `/api/v1/rerank` |
+| `fake-decide` | text, image | decisions | `/api/alpha/decisions`, `/api/v1/systemone` (alpha) |
+| `fake-extract` | text, image | extraction | `/api/alpha/extractions` (alpha) |
+| `fake-audio-chat` | text, audio | text, audio | `/api/v1/chat/completions` |
+
+OpenRouter validation errors use a numeric code and structured metadata:
+
+```json
+{"error":{"code":400,"message":"model is required.","metadata":{"error_type":"invalid_request","param":"model"}}}
+```
+
+`/api/v1/messages` is the exception: it speaks Anthropic's Messages wire format, so handler errors keep the Anthropic `{"type":"error","error":{...}}` envelope and the route does not require `anthropic-version` or `max_tokens`.
 
 See the [model discovery examples](docs/providers.md#model-discovery) for a fixture that exercises these formats.
 
@@ -558,7 +592,12 @@ The bundled stress test only executes `pwd` inside its own container. The ACP ag
 - Token counts are deterministic estimates, not a real tokenizer.
 - OpenAI `n > 1`, background responses, and `item_reference` are rejected with explicit errors.
 - Encrypted reasoning and thinking signatures are locally authenticated blobs. They round-trip through FakeAgents but are not interchangeable with provider-issued blobs.
-- Image and audio output uses deterministic fixtures. Video, embeddings, batches, and realtime APIs are out of scope.
+- Image, video, speech, transcription, embedding, and rerank output uses deterministic fixtures. There is no real inference or provider call.
+- Asynchronous image, video, and speech jobs live only in memory. Expiry, progress, and failure are simulations; there is no webhook or callback delivery.
+- `response_format: "url"` is available only on canonical `POST /api/v1/images`; the `/api/v1/images/generations` alias accepts base64 only. Speech `output_delivery: "url"` returns a local job-content URL. These are not real provider-hosted download URLs.
+- OpenRouter speech does not simulate `stream_format: "sse"`, timestamps, voice cloning, input references, or separate tracks.
+- Batches, realtime, files, generation history, analytics, and account/management APIs are out of scope.
+- Decisions/System One and Extractions follow the alpha request/response shapes implemented here; alpha provider behavior may change upstream.
 - Model IDs are fake by default, but any model string is accepted unless `defaults.strict_models` is enabled.
 - The ACP agent implements stable protocol v1 only (v2 is still alpha) and executes no tools of its own: every call is resolved by client delegation, by a real MCP `tools/call` to a server the session owns, or by deterministic fabrication.
 

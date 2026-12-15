@@ -72,12 +72,33 @@ func RecordTools(r *http.Request, enabled bool, tools []engine.Tool) {
 			}
 		}
 		infos = append(infos, observe.ToolInfo{
-			Name:        tool.Name,
-			Description: tool.Description,
-			Schema:      schema,
+			Name:         tool.Name,
+			Description:  tool.Description,
+			Schema:       schema,
+			DeferLoading: tool.DeferLoading,
 		})
 	}
 	trace.SetTools(infos)
+}
+
+// RecordToolReferences captures tool names referenced by tool_result blocks
+// when debug.record_tools is on.
+func RecordToolReferences(r *http.Request, enabled bool, messages []engine.Message) {
+	if !enabled {
+		return
+	}
+	var references []string
+	for _, message := range messages {
+		references = append(references, message.ToolReferences...)
+	}
+	if len(references) == 0 {
+		return
+	}
+	trace := observe.From(r.Context())
+	if trace == nil {
+		return
+	}
+	trace.SetToolReferences(references)
 }
 
 // RecordStep updates the trace with the active script/agent step.

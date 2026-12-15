@@ -14,6 +14,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/envelope"
 	"github.com/jahrulnr/fakeagents/internal/httpapi"
 	"github.com/jahrulnr/fakeagents/internal/id"
+	"github.com/jahrulnr/fakeagents/internal/job"
 	"github.com/jahrulnr/fakeagents/internal/logging"
 	"github.com/jahrulnr/fakeagents/internal/observe"
 	"github.com/jahrulnr/fakeagents/internal/provider/acp"
@@ -78,6 +79,7 @@ func New(cfg *config.Config, build httpapi.BuildInfo) (*App, error) {
 	ids := id.New()
 	sessions := session.New(clk)
 	responses := store.NewMemory(clk, cfg.Responses.TTL.D(), cfg.Responses.MaxEntries)
+	jobs := job.NewStore(clk, cfg.Jobs.StepDelay.D(), cfg.Jobs.ExpiresAfter.D(), cfg.Jobs.MaxEntries)
 	limiter := ratelimit.New(ratelimit.Config{
 		Enabled:           cfg.RateLimit.Enabled,
 		RequestsPerMinute: cfg.RateLimit.RequestsPerMinute,
@@ -104,6 +106,7 @@ func New(cfg *config.Config, build httpapi.BuildInfo) (*App, error) {
 		Sessions:  sessions,
 		Limiter:   limiter,
 		Responses: responses,
+		Jobs:      jobs,
 		Clock:     clk,
 		IDs:       ids,
 		Logger:    logger,
@@ -126,6 +129,7 @@ func New(cfg *config.Config, build httpapi.BuildInfo) (*App, error) {
 		Sessions:  sessions,
 		Limiter:   limiter,
 		Responses: responses,
+		Jobs:      jobs,
 		Recorder:  recorder,
 		Scenarios: scenarios,
 		Logger:    logger,

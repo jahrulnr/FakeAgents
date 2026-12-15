@@ -3,8 +3,12 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/jahrulnr/fakeagents/internal/clock"
@@ -32,6 +36,13 @@ type Agent struct {
 	ids     id.Generator
 	logger  *slog.Logger
 	version string
+	// authFile is the FAKEAGENTS_ACP_AUTH_FILE sign-in simulation: empty
+	// means no authentication, a path makes the file the whole sign-in
+	// state shared by every agent process pointed at it.
+	authFile string
+	// models is the FAKEAGENTS_ACP_MODELS list the agent reports through
+	// the session's "model" config option; empty means no config options.
+	models []string
 
 	conn *conn
 
@@ -54,7 +65,10 @@ type acpSession struct {
 	dirs []string
 	// mode is the session's ACP mode (session/set_mode); empty means the
 	// agent default, which follows providers.acp.permission.
-	mode       string
+	mode string
+	// model is the session's current model config option value; reported
+	// only — the simulated turns do not change with it.
+	model      string
 	allowRules map[string]bool // permission kind -> remembered always/never decisions
 	turn       chan struct{}   // one-slot turn gate
 	mcp        *mcpSession     // nil when the session has no MCP servers
@@ -74,6 +88,18 @@ func New(deps Deps) *Agent {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	var models []string
+	if raw := os.Getenv("FAKEAGENTS_ACP_MODELS"); raw != "" {
+		seen := map[string]bool{}
+		for _, m := range strings.Split(raw, ",") {
+			m = strings.TrimSpace(m)
+			if m == "" || seen[m] {
+				continue
+			}
+			seen[m] = true
+			models = append(models, m)
+		}
+	}
 	return &Agent{
 		cfg:      deps.Config,
 		engine:   deps.Engine,
@@ -81,6 +107,8 @@ func New(deps Deps) *Agent {
 		ids:      ids,
 		logger:   logger,
 		version:  deps.Version,
+		authFile: os.Getenv("FAKEAGENTS_ACP_AUTH_FILE"),
+		models:   models,
 		rooms:    make(map[string]*acpSession),
 		cancels:  make(map[string]context.CancelFunc),
 		requests: make(map[string]context.CancelFunc),
@@ -137,15 +165,28 @@ func (a *Agent) dispatch(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 	switch msg.Method {
 	case methodInitialize:
 		return a.onInitialize(msg.Params)
-	case methodAuthenticate, methodLogout:
-		// No authentication is configured; probing clients get a no-op success.
-		return nil, nil
+	case methodAuthenticate:
+		if a.authFile == "" {
+			// No authentication is configured; probing clients get a no-op success.
+			return nil, nil
+		}
+		return a.onAuthenticate(msg.Params)
+	case methodLogout:
+		if a.authFile == "" {
+			return nil, nil
+		}
+		return a.onLogout()
 	case methodSessionNew:
 		return a.onSessionNew(ctx, msg.Params)
 	case methodSessionPrompt:
 		return a.onPrompt(ctx, msg)
 	case methodSessionSetMode:
 		return a.onSessionSetMode(msg.Params)
+	case methodSessionSetConfigOption:
+		if len(a.models) == 0 {
+			return nil, rpcErr(codeMethodNotFound, "method not implemented: "+msg.Method, nil)
+		}
+		return a.onSessionSetConfigOption(msg.Params)
 	case methodSessionClose:
 		return a.onSessionClose(msg.Params)
 	case methodSessionDelete:
@@ -213,6 +254,25 @@ func (a *Agent) onInitialize(params json.RawMessage) (any, *rpcError) {
 		version = "dev"
 	}
 	mcpEnabled := a.cfg.Providers.ACP.MCPEnabled()
+	authCaps := map[string]any{}
+	authMethods := []any{}
+	if a.authFile != "" {
+		authCaps = map[string]any{"logout": map[string]any{}}
+		authMethods = []any{
+			map[string]any{
+				"id":          "fake-login",
+				"name":        "Fake login",
+				"description": "Signs in at once by writing the FakeAgents auth file.",
+			},
+			map[string]any{
+				"id":          "fake-terminal",
+				"name":        "Fake terminal login",
+				"description": "A sign-in that runs in a terminal; FakeAgents only advertises it.",
+				"type":        "terminal",
+				"args":        []string{"--fake-terminal-login"},
+			},
+		}
+	}
 	return map[string]any{
 		"protocolVersion": protocolVersion,
 		"agentInfo":       implementation{Name: "fakeagents", Title: title, Version: version},
@@ -229,10 +289,43 @@ func (a *Agent) onInitialize(params json.RawMessage) (any, *rpcError) {
 				"close":                 map[string]any{},
 				"delete":                map[string]any{},
 			},
-			"auth": map[string]any{},
+			"auth": authCaps,
 		},
-		"authMethods": []any{},
+		"authMethods": authMethods,
 	}, nil
+}
+
+// onAuthenticate answers the simulated sign-in. Only reachable when
+// FAKEAGENTS_ACP_AUTH_FILE configured the agent; fake-login writes the auth
+// file and fake-terminal is advertised but refused, as a real terminal
+// method would be to a non-interactive caller.
+func (a *Agent) onAuthenticate(params json.RawMessage) (any, *rpcError) {
+	var p struct {
+		MethodID string `json:"methodId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, rpcErr(codeInvalidParams, "invalid authenticate params: "+err.Error(), nil)
+	}
+	switch p.MethodID {
+	case "fake-login":
+		if err := os.WriteFile(a.authFile, []byte("signed-in\n"), 0o600); err != nil {
+			return nil, rpcErr(codeInternalError, "could not write the auth file: "+err.Error(), nil)
+		}
+		return nil, nil
+	case "fake-terminal":
+		return nil, rpcErr(codeInvalidParams, "fake-terminal runs in a terminal", nil)
+	default:
+		return nil, rpcErr(codeInvalidParams, `unknown auth method "`+p.MethodID+`"`, nil)
+	}
+}
+
+// onLogout ends the simulated sign-in by removing the auth file; a missing
+// file is already signed out.
+func (a *Agent) onLogout() (any, *rpcError) {
+	if err := os.Remove(a.authFile); err != nil && !os.IsNotExist(err) {
+		return nil, rpcErr(codeInternalError, "could not remove the auth file: "+err.Error(), nil)
+	}
+	return nil, nil
 }
 
 func (a *Agent) onSessionNew(ctx context.Context, params json.RawMessage) (any, *rpcError) {
@@ -243,16 +336,31 @@ func (a *Agent) onSessionNew(ctx context.Context, params json.RawMessage) (any, 
 	if p.Cwd == "" {
 		return nil, rpcErr(codeInvalidParams, "session/new requires cwd", nil)
 	}
+	if a.authFile != "" {
+		// The file is checked on every session/new so a sign-in or
+		// sign-out by another process is seen without an agent restart.
+		if _, err := os.Stat(a.authFile); err != nil {
+			return nil, rpcErr(codeAuthRequired, "authentication required", nil)
+		}
+	}
+	model := ""
+	if len(a.models) > 0 {
+		model = a.models[0]
+	}
 	sess := &acpSession{
 		id:         a.ids.New("acp-"),
 		cwd:        p.Cwd,
 		dirs:       append([]string(nil), p.AdditionalDirectories...),
+		model:      model,
 		allowRules: make(map[string]bool),
 		turn:       make(chan struct{}, 1),
 	}
 	result := map[string]any{
 		"sessionId": sess.id,
 		"modes":     sessionModes{CurrentModeID: modeDefault, AvailableModes: availableModes()},
+	}
+	if len(a.models) > 0 {
+		result["configOptions"] = a.configOptions(sess.model)
 	}
 	if a.cfg.Providers.ACP.MCPEnabled() {
 		reports := a.connectFromSession(ctx, sess, p.MCPServers)
@@ -315,6 +423,53 @@ func (a *Agent) onSessionSetMode(params json.RawMessage) (any, *rpcError) {
 		},
 	})
 	return map[string]any{}, nil
+}
+
+// configOptions renders the session's one config option — the "model"
+// select FAKEAGENTS_ACP_MODELS populated — with current as its value.
+func (a *Agent) configOptions(current string) []any {
+	opts := make([]any, 0, len(a.models))
+	for _, m := range a.models {
+		opts = append(opts, map[string]any{"value": m, "name": m})
+	}
+	return []any{map[string]any{
+		"id":           "model",
+		"name":         "Model",
+		"category":     "model",
+		"type":         "select",
+		"currentValue": current,
+		"options":      opts,
+	}}
+}
+
+// onSessionSetConfigOption switches a session's model config option. Only
+// "model" exists and only the advertised ids are accepted; the choice is
+// reported back, never applied to the simulated turns.
+func (a *Agent) onSessionSetConfigOption(params json.RawMessage) (any, *rpcError) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		ConfigID  string `json:"configId"`
+		Value     any    `json:"value"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, rpcErr(codeInvalidParams, "invalid session/set_config_option params: "+err.Error(), nil)
+	}
+	sess, notFound := a.lookup(p.SessionID)
+	if notFound != nil {
+		return nil, notFound
+	}
+	if p.ConfigID != "model" {
+		return nil, rpcErr(codeInvalidParams, `unknown config option "`+p.ConfigID+`"`, nil)
+	}
+	model, ok := p.Value.(string)
+	if !ok || !slices.Contains(a.models, model) {
+		return nil, rpcErr(codeInvalidParams, "unknown model \""+fmt.Sprintf("%v", p.Value)+"\"", nil)
+	}
+	a.mu.Lock()
+	sess.model = model
+	a.mu.Unlock()
+	a.logger.Info("acp: session model set", "session", sess.id, "model", model)
+	return map[string]any{"configOptions": a.configOptions(model)}, nil
 }
 
 func (a *Agent) onSessionClose(params json.RawMessage) (any, *rpcError) {

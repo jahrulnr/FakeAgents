@@ -45,6 +45,7 @@ type Tool struct {
 	Description  string          `json:"description"`
 	InputSchema  json.RawMessage `json:"input_schema"`
 	CacheControl any             `json:"cache_control"`
+	DeferLoading bool            `json:"defer_loading,omitempty"`
 }
 
 // Thinking configures extended reasoning.
@@ -79,6 +80,7 @@ type contentBlock struct {
 	Data      string          `json:"data"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
+	ToolName  string          `json:"tool_name,omitempty"`
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
@@ -157,9 +159,10 @@ func buildMessagesRequest(cfg *config.Config, sealer envelope.Sealer, body *Mess
 			}
 		}
 		req.Tools = append(req.Tools, engine.Tool{
-			Name:        tool.Name,
-			Description: tool.Description,
-			Schema:      schema,
+			Name:         tool.Name,
+			Description:  tool.Description,
+			Schema:       schema,
+			DeferLoading: tool.DeferLoading,
 		})
 	}
 
@@ -284,17 +287,18 @@ func parseMessages(cfg *config.Config, sealer envelope.Sealer, input []Message) 
 						fmt.Sprintf("messages.%d.content.%d.tool_use_id: no matching tool_use in the previous assistant message", index, blockIndex))
 				}
 				delete(toolNames, block.ToolUseID)
-				content, err := parseToolResult(block.Content, fmt.Sprintf("messages.%d.content.%d.content", index, blockIndex))
+				content, references, err := parseToolResult(block.Content, fmt.Sprintf("messages.%d.content.%d.content", index, blockIndex))
 				if err != nil {
 					return nil, nil, err
 				}
 				toolMessages = append(toolMessages, engine.Message{
-					Role:       engine.RoleTool,
-					Content:    content,
-					ToolCallID: block.ToolUseID,
-					ToolName:   name,
-					ToolResult: true,
-					IsError:    block.IsError,
+					Role:           engine.RoleTool,
+					Content:        content,
+					ToolCallID:     block.ToolUseID,
+					ToolName:       name,
+					ToolResult:     true,
+					IsError:        block.IsError,
+					ToolReferences: references,
 				})
 			case "thinking":
 				if block.Signature == "" {
@@ -405,7 +409,7 @@ func parseTextContent(raw json.RawMessage, param string) (string, *apierr.Error)
 		case "image", "document":
 			builder.WriteString("[image]")
 		case "tool_result":
-			content, err := parseToolResult(block.Content, param)
+			content, _, err := parseToolResult(block.Content, param)
 			if err != nil {
 				return "", err
 			}
@@ -418,32 +422,39 @@ func parseTextContent(raw json.RawMessage, param string) (string, *apierr.Error)
 	return builder.String(), nil
 }
 
-func parseToolResult(raw json.RawMessage, param string) (string, *apierr.Error) {
+func parseToolResult(raw json.RawMessage, param string) (string, []string, *apierr.Error) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return "", nil
+		return "", nil, nil
 	}
 	var text string
 	if err := json.Unmarshal(raw, &text); err == nil {
-		return text, nil
+		return text, nil, nil
 	}
 	var blocks []contentBlock
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return "", apierr.New(http.StatusBadRequest, "invalid_request_error", "invalid_request",
+		return "", nil, apierr.New(http.StatusBadRequest, "invalid_request_error", "invalid_request",
 			param+": must be a string or an array of content blocks")
 	}
 	var builder strings.Builder
+	var references []string
 	for i, block := range blocks {
 		switch block.Type {
 		case "text":
 			builder.WriteString(block.Text)
 		case "image", "document":
 			builder.WriteString("[image]")
+		case "tool_reference":
+			if block.ToolName == "" {
+				return "", nil, apierr.New(http.StatusBadRequest, "invalid_request_error", "invalid_request",
+					fmt.Sprintf("%s.%d.tool_name: Field required", param, i))
+			}
+			references = append(references, block.ToolName)
 		default:
-			return "", apierr.New(http.StatusBadRequest, "invalid_request_error", "invalid_request",
+			return "", nil, apierr.New(http.StatusBadRequest, "invalid_request_error", "invalid_request",
 				fmt.Sprintf("%s.%d.type: unsupported tool_result content %q", param, i, block.Type))
 		}
 	}
-	return builder.String(), nil
+	return builder.String(), references, nil
 }
 
 func parseToolChoice(raw json.RawMessage) (*engine.ToolChoice, *apierr.Error) {

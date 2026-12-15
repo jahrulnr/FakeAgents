@@ -5,6 +5,7 @@ package scenario
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"regexp"
@@ -12,20 +13,6 @@ import (
 
 	"github.com/jahrulnr/fakeagents/internal/apierr"
 	"github.com/jahrulnr/fakeagents/internal/duration"
-)
-
-// Endpoint names used in matching and configuration.
-const (
-	EndpointChat            = "chat.completions"
-	EndpointResponses       = "responses"
-	EndpointMessages        = "messages"
-	EndpointCount           = "count_tokens"
-	EndpointModels          = "models"
-	EndpointImageGeneration = "images.generations"
-	EndpointImageEdit       = "images.edits"
-	EndpointSpeech          = "audio.speech"
-	EndpointTranscription   = "audio.transcriptions"
-	EndpointACPPrompt       = "acp.prompt"
 )
 
 // Response types.
@@ -123,6 +110,75 @@ type Respond struct {
 	// UnknownTool overrides defaults.tooling.unknown_tool for this response.
 	// Values: allow, skip, error.
 	UnknownTool string `json:"unknown_tool,omitempty" yaml:"unknown_tool,omitempty"`
+
+	Job       *JobSpec       `json:"job,omitempty" yaml:"job,omitempty"`
+	Embedding *EmbeddingSpec `json:"embedding,omitempty" yaml:"embedding,omitempty"`
+	Rerank    *RerankSpec    `json:"rerank,omitempty" yaml:"rerank,omitempty"`
+	// Decision overrides Decisions / System One answers by question id or "*".
+	Decision *DecisionSpec `json:"decision,omitempty" yaml:"decision,omitempty"`
+	// Extraction overrides Extractions answers by field name or "*".
+	Extraction *ExtractionSpec `json:"extraction,omitempty" yaml:"extraction,omitempty"`
+}
+
+// JobSpec scripts one asynchronous job lifecycle.
+type JobSpec struct {
+	States    []string           `json:"states,omitempty" yaml:"states,omitempty"`
+	Error     string             `json:"error,omitempty" yaml:"error,omitempty"`
+	Progress  []float64          `json:"progress,omitempty" yaml:"progress,omitempty"`
+	ExpiresIn *duration.Duration `json:"expires_in,omitempty" yaml:"expires_in,omitempty"`
+}
+
+// EmbeddingSpec overrides embedding vectors by item index, or "*" for all items.
+type EmbeddingSpec struct {
+	Vectors map[string][]float64 `json:"vectors,omitempty" yaml:"vectors,omitempty"`
+}
+
+// RerankSpec overrides rerank scores and result ordering by document index.
+type RerankSpec struct {
+	Scores map[string]float64 `json:"scores,omitempty" yaml:"scores,omitempty"`
+	Order  []int              `json:"order,omitempty" yaml:"order,omitempty"`
+}
+
+// DecisionSpec overrides Decisions and System One answers. Answers are keyed
+// by question id; "*" applies to every question of a matching type.
+type DecisionSpec struct {
+	Answers map[string]DecisionAnswer `json:"answers,omitempty" yaml:"answers,omitempty"`
+	Refuse  []string                  `json:"refuse,omitempty" yaml:"refuse,omitempty"`
+}
+
+// DecisionAnswer holds the fields a scenario may force for one question. Only
+// the fields valid for the question type are rendered.
+type DecisionAnswer struct {
+	Noul          *float64           `json:"noul,omitempty" yaml:"noul,omitempty"`
+	Choice        *string            `json:"choice,omitempty" yaml:"choice,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty" yaml:"probabilities,omitempty"`
+	Confidence    *float64           `json:"confidence,omitempty" yaml:"confidence,omitempty"`
+	Score         *float64           `json:"score,omitempty" yaml:"score,omitempty"`
+	Box           *BoxSpec           `json:"box,omitempty" yaml:"box,omitempty"`
+}
+
+// BoxSpec is a bounding box as fractions of the image, from the top-left.
+type BoxSpec struct {
+	Top    float64 `json:"top" yaml:"top"`
+	Bottom float64 `json:"bottom" yaml:"bottom"`
+	Left   float64 `json:"left" yaml:"left"`
+	Right  float64 `json:"right" yaml:"right"`
+}
+
+// ExtractionSpec overrides Extractions answers by field name; "*" applies to
+// every field.
+type ExtractionSpec struct {
+	Fields map[string]ExtractionAnswer `json:"fields,omitempty" yaml:"fields,omitempty"`
+}
+
+// ExtractionAnswer holds the fields a scenario may force for one extraction
+// field. Value is coerced to the field's declared type.
+type ExtractionAnswer struct {
+	Value      any      `json:"value,omitempty" yaml:"value,omitempty"`
+	Confidence *float64 `json:"confidence,omitempty" yaml:"confidence,omitempty"`
+	PNull      *float64 `json:"p_null,omitempty" yaml:"p_null,omitempty"`
+	Span       []int    `json:"span,omitempty" yaml:"span,omitempty"`
+	Unit       string   `json:"unit,omitempty" yaml:"unit,omitempty"`
 }
 
 // ToolCallSpec describes one tool invocation. Name may be omitted when
@@ -201,12 +257,6 @@ type Context struct {
 	Random            *rand.Rand
 }
 
-var validEndpoints = map[string]struct{}{
-	EndpointImageGeneration: {}, EndpointImageEdit: {}, EndpointSpeech: {}, EndpointTranscription: {},
-	EndpointChat: {}, EndpointResponses: {}, EndpointMessages: {}, EndpointCount: {}, EndpointModels: {},
-	EndpointACPPrompt: {},
-}
-
 // Validate checks a spec's semantic correctness. Provider-dependent details are
 // validated later by the engine.
 func (s *Spec) Validate() error {
@@ -218,7 +268,7 @@ func (s *Spec) Validate() error {
 		problems = append(problems, "match.probability must be between 0 and 1")
 	}
 	for _, endpoint := range s.Match.Endpoints {
-		if _, ok := validEndpoints[endpoint]; !ok {
+		if !ValidEndpoint(endpoint) {
 			problems = append(problems, fmt.Sprintf("unknown endpoint %q", endpoint))
 		}
 	}
@@ -345,7 +395,134 @@ func validateRespond(label string, r Respond, allowSteps bool) []string {
 			problems = append(problems, fmt.Sprintf("%s.tool_plan[%d] must not be empty", label, i))
 		}
 	}
+	if r.Job != nil {
+		if len(r.Job.States) == 0 {
+			problems = append(problems, fmt.Sprintf("%s.job.states must not be empty", label))
+		}
+		for i, state := range r.Job.States {
+			switch state {
+			case "pending", "in_progress", "completed", "failed", "cancelled", "expired":
+			default:
+				problems = append(problems, fmt.Sprintf("%s.job.states[%d] must be a valid job status", label, i))
+			}
+		}
+		if len(r.Job.Progress) > 0 && len(r.Job.Progress) != len(r.Job.States) {
+			problems = append(problems, fmt.Sprintf("%s.job.progress length must match states", label))
+		}
+		if r.Job.ExpiresIn != nil && r.Job.ExpiresIn.D() < 0 {
+			problems = append(problems, fmt.Sprintf("%s.job.expires_in must be >= 0", label))
+		}
+	}
+	if r.Embedding != nil {
+		for key, vector := range r.Embedding.Vectors {
+			field := fmt.Sprintf("%s.embedding.vectors[%s]", label, key)
+			if key != "*" && !nonNegativeIndexKey(key) {
+				problems = append(problems, field+" must be a non-negative index")
+			}
+			if len(vector) == 0 {
+				problems = append(problems, field+" must contain at least one value")
+			}
+			for i, value := range vector {
+				if math.IsNaN(value) || math.IsInf(value, 0) {
+					problems = append(problems, fmt.Sprintf("%s[%d] must be finite", field, i))
+				}
+			}
+		}
+	}
+	if r.Rerank != nil {
+		for key, score := range r.Rerank.Scores {
+			field := fmt.Sprintf("%s.rerank.scores[%s]", label, key)
+			if key != "*" && !nonNegativeIndexKey(key) {
+				problems = append(problems, field+" must be a non-negative index")
+			}
+			if math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 1 {
+				problems = append(problems, field+" must be finite and between 0 and 1")
+			}
+		}
+		seen := make(map[int]bool, len(r.Rerank.Order))
+		for i, index := range r.Rerank.Order {
+			if index < 0 {
+				problems = append(problems, fmt.Sprintf("%s.rerank.order[%d] must be >= 0", label, i))
+			}
+			if seen[index] {
+				problems = append(problems, fmt.Sprintf("%s.rerank.order[%d] must be unique", label, i))
+			}
+			seen[index] = true
+		}
+	}
+	if r.Decision != nil {
+		problems = append(problems, validateDecision(label+".decision", r.Decision)...)
+	}
+	if r.Extraction != nil {
+		for key, answer := range r.Extraction.Fields {
+			field := fmt.Sprintf("%s.extraction.fields[%s]", label, key)
+			if key != "*" && strings.TrimSpace(key) == "" {
+				problems = append(problems, field+" must name a field")
+			}
+			problems = append(problems, validateProbability(field+".confidence", answer.Confidence)...)
+			problems = append(problems, validateProbability(field+".p_null", answer.PNull)...)
+			if len(answer.Span) != 0 {
+				if len(answer.Span) != 2 || answer.Span[0] < 0 || answer.Span[1] < answer.Span[0] {
+					problems = append(problems, field+".span must be [start, end] with 0 <= start <= end")
+				}
+			}
+		}
+	}
 	return problems
+}
+
+func validateDecision(label string, spec *DecisionSpec) []string {
+	var problems []string
+	for _, name := range spec.Refuse {
+		if strings.TrimSpace(name) == "" {
+			problems = append(problems, label+".refuse entries must not be empty")
+		}
+	}
+	for key, answer := range spec.Answers {
+		field := fmt.Sprintf("%s.answers[%s]", label, key)
+		if key != "*" && strings.TrimSpace(key) == "" {
+			problems = append(problems, field+" must name a question")
+		}
+		problems = append(problems, validateProbability(field+".noul", answer.Noul)...)
+		problems = append(problems, validateProbability(field+".confidence", answer.Confidence)...)
+		for name, value := range answer.Probabilities {
+			if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 1 {
+				problems = append(problems, fmt.Sprintf("%s.probabilities[%s] must be between 0 and 1", field, name))
+			}
+		}
+		if answer.Score != nil && (math.IsNaN(*answer.Score) || math.IsInf(*answer.Score, 0) || *answer.Score < 0) {
+			problems = append(problems, field+".score must be finite and >= 0")
+		}
+		if answer.Box != nil {
+			box := *answer.Box
+			if box.Top < 0 || box.Bottom > 1 || box.Left < 0 || box.Right > 1 || box.Top >= box.Bottom || box.Left >= box.Right {
+				problems = append(problems, field+".box must satisfy 0 <= top < bottom <= 1 and 0 <= left < right <= 1")
+			}
+		}
+	}
+	return problems
+}
+
+func validateProbability(field string, value *float64) []string {
+	if value == nil {
+		return nil
+	}
+	if math.IsNaN(*value) || math.IsInf(*value, 0) || *value < 0 || *value > 1 {
+		return []string{field + " must be between 0 and 1"}
+	}
+	return nil
+}
+
+func nonNegativeIndexKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, digit := range key {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Validate checks an error spec.

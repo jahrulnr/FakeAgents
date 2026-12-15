@@ -32,6 +32,31 @@ type speechRequest struct {
 	Speed          *float64        `json:"speed"`
 }
 
+// speechFixtureBytes loads the configured or embedded speech fixture for one format.
+func (h *Handler) speechFixtureBytes(format string) ([]byte, error) {
+	if path := h.cfg.Media.SpeechFiles[format]; path != "" {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(h.cfg.Dir, path)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("empty speech fixture")
+		}
+		return data, nil
+	}
+	data, err := speechFixtures.ReadFile("fixtures/speech." + format)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("empty speech fixture")
+	}
+	return data, nil
+}
+
 func (h *Handler) Speech(w http.ResponseWriter, r *http.Request) {
 	body, apiErr := httpx.ReadBody(w, r, h.cfg.Server.MaxBodyBytes)
 	if apiErr != nil {
@@ -88,17 +113,8 @@ func (h *Handler) Speech(w http.ResponseWriter, r *http.Request) {
 		h.writeRaw(w, plan)
 		return
 	}
-	var data []byte
-	var err error
-	if path := h.cfg.Media.SpeechFiles[req.ResponseFormat]; path != "" {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(h.cfg.Dir, path)
-		}
-		data, err = os.ReadFile(path)
-	} else {
-		data, err = speechFixtures.ReadFile("fixtures/speech." + req.ResponseFormat)
-	}
-	if err != nil || len(data) == 0 {
+	data, err := h.speechFixtureBytes(req.ResponseFormat)
+	if err != nil {
 		h.fixtureError(w, r, "Unable to read speech fixture.")
 		return
 	}

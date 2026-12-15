@@ -4,6 +4,7 @@ package openai
 
 import (
 	"context"
+	"encoding/base64"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/envelope"
 	"github.com/jahrulnr/fakeagents/internal/httpx"
 	"github.com/jahrulnr/fakeagents/internal/id"
+	"github.com/jahrulnr/fakeagents/internal/job"
 	"github.com/jahrulnr/fakeagents/internal/observe"
 	"github.com/jahrulnr/fakeagents/internal/provider/shared"
 	"github.com/jahrulnr/fakeagents/internal/ratelimit"
@@ -35,6 +37,7 @@ type Deps struct {
 	Sessions  session.Tracker
 	Limiter   *ratelimit.Limiter
 	Responses store.Store
+	Jobs      *job.Store
 	Clock     clock.Clock
 	IDs       id.Generator
 	Logger    *slog.Logger
@@ -48,6 +51,7 @@ type Handler struct {
 	sessions  session.Tracker
 	limiter   *ratelimit.Limiter
 	responses store.Store
+	jobs      *job.Store
 	clock     clock.Clock
 	ids       id.Generator
 	logger    *slog.Logger
@@ -74,10 +78,16 @@ func New(deps Deps) *Handler {
 		sessions:  deps.Sessions,
 		limiter:   deps.Limiter,
 		responses: deps.Responses,
+		jobs:      deps.Jobs,
 		clock:     clk,
 		ids:       ids,
 		logger:    logger,
 	}
+}
+
+type chatAudioOutput struct {
+	fixture     []byte
+	includeText bool
 }
 
 // ChatCompletions handles POST /v1/chat/completions.
@@ -106,12 +116,64 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	req.RawBody = raw
 	shared.RecordTools(r, h.cfg.Debug.RecordToolsEnabled(), req.Tools)
 
-	model, apiErr := h.engine.ResolveModel(apierr.ProviderOpenAI, req.Model)
+	var model string
+	if r.URL.Path == "/api/v1/chat/completions" {
+		model, apiErr = h.engine.ResolveAnyModel(req.Model)
+	} else {
+		model, apiErr = h.engine.ResolveModel(apierr.ProviderOpenAI, req.Model)
+	}
 	if apiErr != nil {
 		h.fail(w, r, opts, apiErr)
 		return
 	}
 	req.Model = model
+
+	var audioOutput *chatAudioOutput
+	audioRequested := r.URL.Path == "/api/v1/chat/completions" && containsString(body.Modalities, "audio")
+	if r.URL.Path == "/api/v1/chat/completions" && body.Audio != nil && !audioRequested {
+		h.mediaError(w, r, "modalities", "modalities must include audio when audio output is requested.")
+		return
+	}
+	if audioRequested {
+		if entry := h.engine.Lookup(model); entry == nil || !entry.OutputsModality("audio") {
+			h.mediaError(w, r, "model", "Model \""+model+"\" does not serve audio output.")
+			return
+		}
+		if !body.Stream {
+			h.mediaError(w, r, "stream", "Audio output requires stream: true.")
+			return
+		}
+		voice, format := "", "pcm16"
+		if body.Audio != nil {
+			voice = body.Audio.Voice
+			if strings.TrimSpace(body.Audio.Format) != "" {
+				format = strings.ToLower(strings.TrimSpace(body.Audio.Format))
+			}
+		}
+		if strings.TrimSpace(voice) == "" {
+			h.mediaError(w, r, "audio.voice", "audio.voice is required.")
+			return
+		}
+		switch format {
+		case "pcm16", "pcm", "mp3", "wav":
+		default:
+			h.mediaError(w, r, "audio.format", "audio.format must be pcm16, pcm, mp3, or wav.")
+			return
+		}
+		fixtureFormat := format
+		if fixtureFormat == "pcm16" {
+			fixtureFormat = "pcm"
+		}
+		fixture, err := h.speechFixtureBytes(fixtureFormat)
+		if err != nil {
+			h.fixtureError(w, r, "Unable to read speech fixture.")
+			return
+		}
+		audioOutput = &chatAudioOutput{
+			fixture:     fixture,
+			includeText: containsString(body.Modalities, "text"),
+		}
+	}
 	shared.Record(r, apierr.ProviderOpenAI, "chat.completions", model, "", sessionKey, turn, body.Stream)
 
 	requestLimit := ratelimit.DecisionFrom(r.Context())
@@ -144,7 +206,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Stream {
-		h.streamChat(w, r, req, plan, body.StreamOptions)
+		h.streamChat(w, r, req, plan, body.StreamOptions, audioOutput)
 		return
 	}
 	if err := h.clock.Sleep(r.Context(), plan.Latency.Total); err != nil {
@@ -336,7 +398,7 @@ func reasoningText(plan *engine.Plan) string {
 	return builder.String()
 }
 
-func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, req *engine.Request, plan *engine.Plan, streamOptions *ChatStreamOptions) {
+func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, req *engine.Request, plan *engine.Plan, streamOptions *ChatStreamOptions, audioOutput *chatAudioOutput) {
 	h.prepareHeaders(w, plan)
 	if plan.Latency.Total > 0 {
 		w.Header().Set("openai-processing-ms", formatMillis(plan.Latency.Total))
@@ -387,7 +449,7 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, req *engine
 		if !streamer.emitRefusal(plan.Refusal) {
 			return
 		}
-	} else if plan.Text != "" {
+	} else if plan.Text != "" && (audioOutput == nil || audioOutput.includeText) {
 		if !streamer.emitText(plan.Text) {
 			return
 		}
@@ -397,12 +459,33 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, req *engine
 			return
 		}
 	}
-	if !streamer.emitFinish(chatFinishReason(plan)) {
-		return
-	}
-	if includeUsage {
-		if !streamer.emitUsage(buildChatUsage(plan.Usage)) {
+	if audioOutput != nil {
+		encoded := base64.StdEncoding.EncodeToString(audioOutput.fixture)
+		for _, fragment := range splitIntoFour(encoded) {
+			if !streamer.emitAudio("data", fragment) {
+				return
+			}
+		}
+		transcript := plan.Text
+		if transcript == "" {
+			transcript = "This is a simulated spoken response."
+		}
+		for _, fragment := range splitIntoFour(transcript) {
+			if !streamer.emitAudio("transcript", fragment) {
+				return
+			}
+		}
+		if !streamer.emitFinishWithUsage(chatFinishReason(plan)) {
 			return
+		}
+	} else {
+		if !streamer.emitFinish(chatFinishReason(plan)) {
+			return
+		}
+		if includeUsage {
+			if !streamer.emitUsage(buildChatUsage(plan.Usage)) {
+				return
+			}
 		}
 	}
 	if sendDone {
@@ -573,6 +656,39 @@ func (s *chatStreamer) emitToolCalls(calls []engine.ToolCall) bool {
 	return true
 }
 
+func (s *chatStreamer) emitAudio(field, fragment string) bool {
+	return s.emit(map[string]any{"audio": map[string]any{field: fragment}})
+}
+
+func (s *chatStreamer) emitFinishWithUsage(reason string) bool {
+	payload := s.base()
+	choice := map[string]any{
+		"index":         0,
+		"delta":         map[string]any{},
+		"logprobs":      nil,
+		"finish_reason": reason,
+	}
+	if s.openRouter {
+		choice["native_finish_reason"] = reason
+	}
+	payload["choices"] = []any{choice}
+	if s.includeUsage {
+		payload["usage"] = s.openRouterUsage
+	}
+	return s.write(payload)
+}
+
+func splitIntoFour(value string) [4]string {
+	runes := []rune(value)
+	var parts [4]string
+	for index := range parts {
+		start := len(runes) * index / len(parts)
+		end := len(runes) * (index + 1) / len(parts)
+		parts[index] = string(runes[start:end])
+	}
+	return parts
+}
+
 func (s *chatStreamer) emitFinish(reason string) bool {
 	payload := s.base()
 	choice := map[string]any{
@@ -606,6 +722,7 @@ func (h *Handler) options(r *http.Request) wire.Options {
 	return wire.Options{
 		Provider:  apierr.ProviderOpenAI,
 		RequestID: shared.RequestID(r),
+		Envelope:  wire.EnvelopeForPath(r.URL.Path),
 	}
 }
 

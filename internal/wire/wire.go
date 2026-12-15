@@ -19,6 +19,25 @@ type Options struct {
 	Provider   string
 	RequestID  string
 	APIVersion string
+	// Envelope selects the error body shape. Empty means the provider-native
+	// envelope (OpenAI for OpenAI-compatible routes, Anthropic for /v1/messages).
+	Envelope string
+}
+
+// Error envelope names.
+const (
+	EnvelopeOpenAI     = "openai"
+	EnvelopeOpenRouter = "openrouter"
+	EnvelopeAnthropic  = "anthropic"
+)
+
+// EnvelopeForPath returns the envelope a route renders errors with. OpenRouter
+// routes (/api/v1/* and the alpha paths) use OpenRouter's own error body.
+func EnvelopeForPath(path string) string {
+	if strings.HasPrefix(path, "/api/v1/") || path == "/api/v1" || strings.HasPrefix(path, "/api/alpha/") {
+		return EnvelopeOpenRouter
+	}
+	return ""
 }
 
 // DetectProvider infers the provider from the path and authentication headers.
@@ -46,6 +65,43 @@ func EndpointFromPath(path string) string {
 		return "images.generations"
 	case path == "/v1/images/edits":
 		return "images.edits"
+	case path == "/api/v1/images", path == "/api/v1/images/generations":
+		return "images"
+	case path == "/api/v1/images/jobs":
+		return "images.jobs"
+	case strings.HasPrefix(path, "/api/v1/images/jobs/"):
+		if strings.HasSuffix(path, "/content") {
+			return "images.jobs.content"
+		}
+		return "images.jobs.get"
+	case path == "/api/v1/videos":
+		return "videos"
+	case strings.HasPrefix(path, "/api/v1/videos/") && path != "/api/v1/videos/models":
+		if strings.HasSuffix(path, "/content") {
+			return "videos.content"
+		}
+		return "videos.get"
+	case path == "/api/v1/audio/speech":
+		return "audio.speech"
+	case path == "/api/v1/audio/speech/jobs":
+		return "audio.speech.jobs"
+	case strings.HasPrefix(path, "/api/v1/audio/speech/jobs/"):
+		if strings.HasSuffix(path, "/content") {
+			return "audio.speech.jobs.content"
+		}
+		return "audio.speech.jobs.get"
+	case path == "/api/v1/audio/transcriptions":
+		return "audio.transcriptions"
+	case path == "/api/v1/embeddings":
+		return "embeddings"
+	case path == "/api/v1/rerank":
+		return "rerank"
+	case path == "/api/alpha/decisions":
+		return "decisions"
+	case path == "/api/v1/systemone":
+		return "systemone"
+	case path == "/api/alpha/extractions":
+		return "extractions"
 	case path == "/v1/audio/speech":
 		return "audio.speech"
 	case path == "/v1/audio/transcriptions":
@@ -54,13 +110,15 @@ func EndpointFromPath(path string) string {
 		return "chat.completions"
 	case path == "/v1/messages/count_tokens":
 		return "count_tokens"
-	case path == "/v1/messages":
+	case path == "/v1/messages", path == "/api/v1/messages":
 		return "messages"
 	case path == "/v1/responses", path == "/api/v1/responses":
 		return "responses"
 	case strings.HasPrefix(path, "/v1/responses/"):
 		return "responses"
-	case strings.HasPrefix(path, "/v1/models"), path == "/api/v1/models", strings.HasPrefix(path, "/api/v1/model/"):
+	case strings.HasPrefix(path, "/v1/models"), path == "/api.json", path == "/api/v1/models", strings.HasPrefix(path, "/api/v1/model/"),
+		path == "/api/v1/images/models", path == "/api/v1/videos/models", path == "/api/v1/embeddings/models",
+		path == "/api/v1/rerank/models", path == "/api/v1/audio/speech/models", path == "/api/v1/audio/transcriptions/models":
 		return "models"
 	default:
 		return ""
@@ -109,7 +167,15 @@ func WriteError(w http.ResponseWriter, opts Options, apiErr *apierr.Error) {
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
-	if opts.Provider == apierr.ProviderAnthropic {
+	envelope := opts.Envelope
+	if envelope == "" {
+		if opts.Provider == apierr.ProviderAnthropic {
+			envelope = EnvelopeAnthropic
+		} else {
+			envelope = EnvelopeOpenAI
+		}
+	}
+	if envelope == EnvelopeAnthropic {
 		body := map[string]any{
 			"type": "error",
 			"error": map[string]any{
@@ -121,6 +187,16 @@ func WriteError(w http.ResponseWriter, opts Options, apiErr *apierr.Error) {
 			body["request_id"] = opts.RequestID
 		}
 		_ = httpx.WriteJSON(w, status, body)
+		return
+	}
+	if envelope == EnvelopeOpenRouter {
+		metadata := map[string]any{"error_type": openRouterErrorType(apiErr)}
+		if apiErr.Param != "" {
+			metadata["param"] = apiErr.Param
+		}
+		_ = httpx.WriteJSON(w, status, map[string]any{"error": map[string]any{
+			"code": status, "message": apiErr.Message, "metadata": metadata,
+		}})
 		return
 	}
 	detail := map[string]any{
@@ -136,6 +212,50 @@ func WriteError(w http.ResponseWriter, opts Options, apiErr *apierr.Error) {
 		detail["code"] = apiErr.Code
 	}
 	_ = httpx.WriteJSON(w, status, map[string]any{"error": detail})
+}
+
+// openRouterErrorType maps an internal error to OpenRouter's stable error_type.
+func openRouterErrorType(apiErr *apierr.Error) string {
+	if apiErr == nil {
+		return "server"
+	}
+	switch apiErr.Status {
+	case http.StatusTooManyRequests:
+		if strings.Contains(apiErr.Code, "quota") {
+			return "payment_required"
+		}
+		return "rate_limit_exceeded"
+	case http.StatusPaymentRequired:
+		return "payment_required"
+	case http.StatusUnauthorized:
+		return "authentication"
+	case http.StatusForbidden:
+		return "permission_denied"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "precondition_failed"
+	case http.StatusRequestEntityTooLarge:
+		return "payload_too_large"
+	case http.StatusServiceUnavailable, http.StatusBadGateway:
+		return "provider_unavailable"
+	case http.StatusGatewayTimeout:
+		return "timeout"
+	}
+	switch apiErr.Code {
+	case "context_length", "context_length_exceeded":
+		return "context_length_exceeded"
+	case "content_policy", "content_filter":
+		return "content_policy_violation"
+	case "overloaded":
+		return "provider_overloaded"
+	case "timeout":
+		return "timeout"
+	}
+	if apiErr.Status >= 500 {
+		return "server"
+	}
+	return "invalid_request"
 }
 
 // SetRateLimitHeaders emits the provider-native limiter headers. Zero limits

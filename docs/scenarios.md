@@ -34,7 +34,7 @@ All populated criteria must pass. Values inside a list are OR-ed.
 | Field | Type | Meaning |
 |---|---|---|
 | `providers` | `["openai","anthropic"]` | Provider |
-| `endpoints` | `["chat.completions","responses","messages","count_tokens","models"]` | Endpoint |
+| `endpoints` | canonical endpoint names | Endpoint: `chat.completions`, `responses`, `messages`, `count_tokens`, `models`, `images.generations`, `images.edits`, `audio.speech`, `audio.transcriptions`, `acp.prompt`, `images`, `images.jobs`, `images.jobs.get`, `images.jobs.content`, `videos`, `videos.get`, `videos.content`, `audio.speech.jobs`, `audio.speech.jobs.get`, `audio.speech.jobs.content`, `embeddings`, `rerank`, `decisions`, `systemone`, `extractions` |
 | `models` | glob list | Model ID; `*` and `?` supported |
 | `roles` | list | Last message role (`user`, `assistant`, `tool`) |
 | `stream` | bool | Streaming request |
@@ -213,6 +213,124 @@ Any field can override the preset. `retry_after` becomes a `Retry-After` header.
 - `omit_usage`: suppress the final usage frame.
 - `omit_done`: suppress `[DONE]` (Chat), `response.completed` (Responses), or `message_stop` (Messages).
 - `send_pings`: Anthropic `ping` events.
+
+### Async media jobs
+
+`respond.job` scripts the lifecycle captured when an async image, video, or speech job is submitted. Match the submission endpoint (`images.jobs`, `videos`, or `audio.speech.jobs`); the same script then governs later polling and content reads.
+
+```json
+{
+  "name": "slow-image-job",
+  "match": {"endpoints": ["images.jobs"], "triggers": ["slow-image-job"]},
+  "respond": {
+    "job": {
+      "states": ["pending", "in_progress", "completed"],
+      "progress": [0, 35, 100],
+      "expires_in": "5m"
+    }
+  }
+}
+```
+
+- `states` is the ordered status script. Valid values are `pending`, `in_progress`, `completed`, `failed`, `cancelled`, and `expired`. Omitting `job` uses `pending → in_progress → completed`; writing `job: {}` is invalid.
+- `progress` is optional and, when present, must have one number per state.
+- `error` is the failure message exposed when the script reaches `failed`.
+- `expires_in` overrides `jobs.expires_after` for completed content.
+
+```json
+{
+  "name": "video-fails",
+  "match": {"endpoints": ["videos"], "triggers": ["video-fails"]},
+  "respond": {
+    "job": {
+      "states": ["pending", "failed"],
+      "error": "simulated provider failure"
+    }
+  }
+}
+```
+
+### Embeddings and rerank
+
+`respond.embedding.vectors` overrides vectors by zero-based input index; `"*"` applies to every item without a specific override. Values are copied into the requested dimension count.
+
+```json
+{
+  "name": "fixed-embedding",
+  "match": {"endpoints": ["embeddings"], "triggers": ["fixed-embedding"]},
+  "respond": {
+    "embedding": {
+      "vectors": {
+        "*": [0.25, 0.5, 0.75],
+        "0": [1, 0, 0]
+      }
+    }
+  }
+}
+```
+
+`respond.rerank.scores` overrides scores by zero-based document index or `"*"`; scores must be 0–1. `order` puts the listed document indexes first, then appends unlisted documents in score order. `top_n` truncation still happens in the API response.
+
+```json
+{
+  "name": "rerank-fixture",
+  "match": {"endpoints": ["rerank"], "triggers": ["rerank-fixture"]},
+  "respond": {
+    "rerank": {
+      "scores": {"0": 0.2, "1": 0.95},
+      "order": [1, 0]
+    }
+  }
+}
+```
+
+### Decisions and System One (alpha)
+
+`respond.decision` overrides answers for `POST /api/alpha/decisions` and `POST /api/v1/systemone`. Keys in `answers` are question ids; `"*"` applies to questions without a specific override. Only fields meaningful to the question type are rendered.
+
+```json
+{
+  "name": "forced-decision",
+  "match": {"endpoints": ["decisions", "systemone"], "triggers": ["forced-decision"]},
+  "respond": {
+    "decision": {
+      "answers": {
+        "team": {
+          "choice": "payments",
+          "probabilities": {"payments": 0.97, "frontend": 0.02, "account": 0.01},
+          "confidence": 0.97
+        },
+        "is_bug": {"noul": 0.11, "confidence": 0.6},
+        "urgency": {"score": 2, "probabilities": {"0": 0, "1": 0.05, "2": 0.95}}
+      },
+      "refuse": ["mug"]
+    }
+  }
+}
+```
+
+Supported answer fields are `noul`, `choice`, `probabilities`, `confidence`, `score`, and `box` (`top`, `bottom`, `left`, `right` as 0–1 fractions). A question id in `refuse` returns `{"type":"refusal"}` for that answer. These surfaces are alpha.
+
+### Extractions (alpha)
+
+`respond.extraction.fields` overrides extraction answers by field name; `"*"` applies to fields without a specific override. `value` is coerced to the request field's declared type. `confidence` and `p_null` must be 0–1, `span` is `[start,end]`, and `unit` overrides measurement units where the field shape supports one.
+
+```json
+{
+  "name": "fixed-extraction",
+  "match": {"endpoints": ["extractions"], "triggers": ["fixed-extraction"]},
+  "respond": {
+    "extraction": {
+      "fields": {
+        "invoice_total": {"value": 1250.75, "confidence": 0.98, "span": [10, 17], "unit": "USD"},
+        "*": {"confidence": 0.5}
+      }
+    }
+  }
+}
+```
+
+This surface is alpha.
 
 ## Agentic multi-turn scripts
 

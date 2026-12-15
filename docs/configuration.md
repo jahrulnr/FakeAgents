@@ -38,6 +38,7 @@ Paths are relative to the configuration file.
 | `debug` | object | enabled | Inspection endpoints |
 | `encryption` | object | ephemeral key | Reasoning signatures/encryption |
 | `responses` | object | store on, 1h | Responses API persistence |
+| `jobs` | object | see below | Async image/video/speech job lifecycle |
 | `providers` | object | see below | Provider fidelity switches |
 
 ## `server`
@@ -223,15 +224,65 @@ This is how clients such as OpenCode are reproduced. A rule scoped to `chat.comp
       "max_output_tokens": 16384,
       "capabilities": ["chat", "tools", "vision"],
       "aliases": ["gpt-4o"],
-      "reasoning": false
+      "reasoning": false,
+      "input_modalities": ["text", "image"],
+      "output_modalities": ["text"],
+      "endpoints": ["chat.completions", "responses", "messages"],
+      "dimensions": 0
     }
   ]
 }
 ```
 
-`provider` may be `openai`, `anthropic`, or `both`. Aliases resolve to the canonical ID when `strict_models` is enabled and are also accepted by `GET /v1/models/{id}`.
+`provider` may be `openai`, `anthropic`, `both`, `all`, or `openrouter`. `openrouter` entries are catalog-only for native `/v1` routes and are served by OpenRouter routes, which resolve models across provider affinities. Aliases resolve to the canonical ID when `strict_models` is enabled and are also accepted by `GET /v1/models/{id}`.
+
+Modality metadata drives the OpenRouter catalogs and validation:
+
+- `input_modalities` / `output_modalities` use `text`, `image`, `video`, `speech`, `transcription`, `audio`, `embeddings`, `rerank`, `decisions`, or `extraction`.
+- `endpoints` uses canonical endpoint names such as `chat.completions`, `images`, `videos`, `audio.speech`, `audio.transcriptions`, `embeddings`, `rerank`, `decisions`, `systemone`, or `extractions` — not URL paths. Job status/content routes inherit their base modality endpoint.
+- `dimensions` is the vector length for an embeddings model (1–3072 when embeddings are served). It may be zero for other models.
+
+Empty modality and endpoint fields are derived from capabilities: chat-like models default to text output and the chat/responses/messages endpoints; a single non-text capability derives its modality endpoint; embeddings default to eight dimensions. Explicit arrays always win.
+
+The built-in OpenRouter fixtures are:
+
+| Model | Input | Output | Endpoints |
+|---|---|---|---|
+| `fake-image` | text, image | image | `images` |
+| `fake-video` | text, image | video | `videos` |
+| `fake-tts` | text | speech | `audio.speech` |
+| `fake-stt` | audio | transcription | `audio.transcriptions` |
+| `fake-embed` | text | embeddings | `embeddings`, dimensions 8 |
+| `fake-rerank` | text | rerank | `rerank` |
+| `fake-decide` | text, image | decisions | `decisions`, `systemone` |
+| `fake-extract` | text, image | extraction | `extractions` |
+| `fake-audio-chat` | text, audio | text, audio | `chat.completions` |
 
 Optional `pricing` contains non-negative decimal strings in USD per token. OpenRouter-style responses use these strings, and the Models.dev registry converts prompt, completion, and cache rates to USD per million tokens. See [model-catalog.json](../configs/model-catalog.json) for priced and free fixtures.
+
+## `media`
+
+```json
+{
+  "media": {
+    "image_file": "./fixtures/result.png",
+    "video_file": "./fixtures/result.mp4",
+    "speech_files": {
+      "mp3": "./fixtures/voice.mp3",
+      "wav": "./fixtures/voice.wav",
+      "pcm": "./fixtures/voice.pcm"
+    },
+    "transcription": "Transkrip untuk pengujian."
+  }
+}
+```
+
+- `image_file` replaces generated image pixels with a local PNG or JPEG fixture, scaled to the requested dimensions.
+- `video_file` replaces the deterministic generated MP4 bytes returned by video job content routes.
+- `speech_files` maps an audio format to an already-encoded local fixture. It is used by native speech, OpenRouter speech, speech jobs, and conversational audio (`pcm16` reads the `pcm` fixture).
+- `transcription` is the default transcript text.
+
+Relative paths resolve from the configuration file. Empty or unreadable files fail the request with a server error rather than silently generating other bytes.
 
 ## `templates`
 
@@ -301,7 +352,7 @@ A token bucket is evaluated per session (default) or globally. Request limits ar
 }
 ```
 
-Debug endpoints: `/healthz`, `/_fakeagents/{version,scenarios,config,requests,sessions,active,reset}`. Disable them on shared or public hosts. `headers` adds `X-FakeAgents-*` response headers. `record_tools` captures each request's harness tool catalog under `tools` in `/_fakeagents/requests` (opt-in, because tool schemas may contain sensitive descriptions).
+Debug endpoints: `/healthz`, `/_fakeagents/{version,scenarios,config,requests,sessions,active,reset}`. Disable them on shared or public hosts. `headers` adds `X-FakeAgents-*` response headers. `record_tools` captures each request's harness tool catalog under `tools` in `/_fakeagents/requests` (opt-in, because tool schemas may contain sensitive descriptions); captured Anthropic declarations include `defer_loading`, and tool names referenced by `tool_result` `tool_reference` blocks appear as `tool_references`.
 
 ## `encryption`
 
@@ -318,6 +369,26 @@ A 32-byte base64 key is recommended. Without a key, an ephemeral random key is g
 ```
 
 Controls the in-memory Responses API store used by `previous_response_id`, `GET /v1/responses/{id}`, and `DELETE`. Records are evicted by TTL and by size (oldest first).
+
+## `jobs`
+
+```json
+{
+  "jobs": {
+    "step_delay": "0s",
+    "expires_after": "24h",
+    "max_entries": 200
+  }
+}
+```
+
+`jobs` controls the in-memory asynchronous image, video, and speech job store:
+
+- `step_delay` is the time spent in each scripted state when a job is polled. The default `0s` means the first poll reaches the final scripted state. With `80ms`, the default script is observed as `pending` on submission, `in_progress` after one interval, and `completed` after the next.
+- `expires_after` is the completed-media lifetime. Expired content returns 410. Failed jobs do not receive completed-media expiry.
+- `max_entries` bounds the store; the oldest jobs are evicted first.
+
+Jobs are not persisted across restarts and `POST /_fakeagents/reset` clears them.
 
 ## `providers`
 

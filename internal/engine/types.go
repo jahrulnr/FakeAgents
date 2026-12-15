@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/fakeagents/internal/apierr"
+	"github.com/jahrulnr/fakeagents/internal/scenario"
 	"github.com/jahrulnr/fakeagents/internal/template"
 )
 
@@ -42,22 +43,24 @@ const (
 
 // Message is one normalised conversation turn.
 type Message struct {
-	Role       Role
-	Content    string
-	ToolCalls  []ToolCall
-	ToolCallID string
-	ToolName   string
-	ToolResult bool
-	IsError    bool
-	Reasoning  []ReasoningBlock
+	Role           Role
+	Content        string
+	ToolCalls      []ToolCall
+	ToolCallID     string
+	ToolName       string
+	ToolResult     bool
+	IsError        bool
+	ToolReferences []string
+	Reasoning      []ReasoningBlock
 }
 
 // Tool describes a callable function.
 type Tool struct {
-	Name        string
-	Description string
-	Schema      any
-	Strict      bool
+	Name         string
+	Description  string
+	Schema       any
+	Strict       bool
+	DeferLoading bool
 }
 
 // ToolCall is a function invocation emitted by the simulated model.
@@ -207,6 +210,14 @@ type StreamPlan struct {
 	SendPings        bool
 }
 
+// JobPlan carries the asynchronous job lifecycle chosen by a scenario.
+type JobPlan struct {
+	States    []string
+	Error     string
+	Progress  []float64
+	ExpiresIn time.Duration
+}
+
 // Meta is diagnostic metadata attached to a plan.
 type Meta struct {
 	Scenario  string
@@ -241,6 +252,11 @@ type Plan struct {
 	Headers      map[string]string
 	RawJSON      []byte
 	RawStatus    int
+	Job          *JobPlan
+	Embedding    *scenario.EmbeddingSpec
+	Rerank       *scenario.RerankSpec
+	Decision     *scenario.DecisionSpec
+	Extraction   *scenario.ExtractionSpec
 	Meta         Meta
 }
 

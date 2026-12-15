@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jahrulnr/fakeagents/internal/apierr"
-	"github.com/jahrulnr/fakeagents/internal/config"
 	"github.com/jahrulnr/fakeagents/internal/httpx"
 )
 
@@ -20,7 +18,7 @@ func (s *Server) modelsDev(w http.ResponseWriter, r *http.Request) {
 	}
 	api := url.URL{Scheme: scheme, Host: r.Host, Path: strings.TrimSuffix(s.cfg.Server.BasePath, "/") + "/v1"}
 	models := map[string]any{}
-	for _, entry := range s.engine.Models(apierr.ProviderOpenAI) {
+	for _, entry := range s.engine.AllModels() {
 		name := entry.DisplayName
 		if name == "" {
 			name = entry.ID
@@ -43,20 +41,13 @@ func (s *Server) modelsDev(w http.ResponseWriter, r *http.Request) {
 			"tool_call": entry.HasCapability("tools"), "structured_output": entry.HasCapability("structured_output"),
 			"temperature": false, "open_weights": false, "cost": cost,
 			"limit":      map[string]int{"context": entry.ContextWindow, "output": entry.MaxOutputTokens},
-			"modalities": map[string][]string{"input": catalogInputModalities(entry), "output": {"text"}},
+			"modalities": map[string][]string{"input": append([]string(nil), entry.InputModalities...), "output": append([]string(nil), entry.OutputModalities...)},
 		}
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"fakeagents": map[string]any{
 		"id": "fakeagents", "name": "FakeAgents", "api": api.String(), "npm": "@ai-sdk/openai-compatible",
 		"env": []string{"FAKEAGENTS_API_KEY"}, "models": models,
 	}})
-}
-
-func catalogInputModalities(entry config.Model) []string {
-	if entry.HasCapability("vision") {
-		return []string{"text", "image"}
-	}
-	return []string{"text"}
 }
 
 func perMillion(perToken string) float64 {

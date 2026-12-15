@@ -33,6 +33,9 @@ func Load(path string) (*Config, error) {
 		if hasScenarios {
 			cfg.Scenarios = nil
 		}
+		if hasTopLevelKey(raw, filepath.Ext(abs), "models") {
+			cfg.Models = nil
+		}
 		if err := decode(raw, filepath.Ext(abs), cfg); err != nil {
 			return nil, fmt.Errorf("parse config %s: %w", abs, err)
 		}
@@ -70,6 +73,9 @@ func LoadReader(r io.Reader, format string) (*Config, error) {
 	hasScenarios := hasTopLevelKey(raw, ext, "scenarios")
 	if hasScenarios {
 		cfg.Scenarios = nil
+	}
+	if hasTopLevelKey(raw, ext, "models") {
+		cfg.Models = nil
 	}
 	if err := decode(raw, ext, cfg); err != nil {
 		return nil, err

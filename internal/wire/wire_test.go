@@ -97,3 +97,58 @@ func TestDetectProvider(t *testing.T) {
 		t.Fatalf("provider = %q", got)
 	}
 }
+
+func TestEndpointFromPathModalityCatalogs(t *testing.T) {
+	for _, path := range []string{
+		"/api.json",
+		"/api/v1/images/models",
+		"/api/v1/videos/models",
+		"/api/v1/embeddings/models",
+		"/api/v1/rerank/models",
+		"/api/v1/audio/speech/models",
+		"/api/v1/audio/transcriptions/models",
+	} {
+		if got := wire.EndpointFromPath(path); got != "models" {
+			t.Errorf("%s endpoint = %q", path, got)
+		}
+	}
+}
+
+func TestEndpointFromPathOpenRouterMessages(t *testing.T) {
+	if got := wire.EndpointFromPath("/api/v1/messages"); got != "messages" {
+		t.Fatalf("endpoint = %q", got)
+	}
+}
+
+func TestEndpointFromPathEmbeddingsAndRerank(t *testing.T) {
+	for path, want := range map[string]string{
+		"/api/v1/embeddings": "embeddings",
+		"/api/v1/rerank":     "rerank",
+	} {
+		if got := wire.EndpointFromPath(path); got != want {
+			t.Errorf("%s endpoint = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestEndpointFromPathOpenRouterMediaRoutes(t *testing.T) {
+	for path, want := range map[string]string{
+		"/api/v1/images":                              "images",
+		"/api/v1/images/generations":                  "images",
+		"/api/v1/images/jobs":                         "images.jobs",
+		"/api/v1/images/jobs/gen-img-1":               "images.jobs.get",
+		"/api/v1/images/jobs/gen-img-1/content":       "images.jobs.content",
+		"/api/v1/videos":                              "videos",
+		"/api/v1/videos/gen-vid-1":                    "videos.get",
+		"/api/v1/videos/gen-vid-1/content":            "videos.content",
+		"/api/v1/audio/speech":                        "audio.speech",
+		"/api/v1/audio/speech/jobs":                   "audio.speech.jobs",
+		"/api/v1/audio/speech/jobs/gen-tts-1":         "audio.speech.jobs.get",
+		"/api/v1/audio/speech/jobs/gen-tts-1/content": "audio.speech.jobs.content",
+		"/api/v1/audio/transcriptions":                "audio.transcriptions",
+	} {
+		if got := wire.EndpointFromPath(path); got != want {
+			t.Errorf("%s endpoint = %q, want %q", path, got, want)
+		}
+	}
+}

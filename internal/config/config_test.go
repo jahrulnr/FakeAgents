@@ -3,11 +3,13 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jahrulnr/fakeagents/internal/config"
+	"github.com/jahrulnr/fakeagents/internal/scenario"
 )
 
 func TestDefaultIsValid(t *testing.T) {
@@ -337,5 +339,251 @@ func TestMCPConfigAcceptsDefaultAndConfigured(t *testing.T) {
 	servers := cfg.Providers.ACP.MCP.Servers
 	if len(servers) != 1 || servers[0].Transport() != "stdio" || servers[0].Env["TOKEN"] != "x" {
 		t.Fatalf("servers = %+v", servers)
+	}
+}
+
+func TestModelModalityDefaults(t *testing.T) {
+	cfg, err := config.LoadReader(strings.NewReader(`{
+		"models": [
+			{"id":"plain"},
+			{"id":"vision","capabilities":["vision"]},
+			{"id":"image-cap","capabilities":["image"]},
+			{"id":"embed-cap","capabilities":["embeddings"]}
+		]
+	}`), "json")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	models := map[string]config.Model{}
+	for _, model := range cfg.Models {
+		models[model.ID] = model
+	}
+
+	plain := models["plain"]
+	if !slices.Equal(plain.InputModalities, []string{"text"}) || !slices.Equal(plain.OutputModalities, []string{"text"}) {
+		t.Fatalf("plain modalities = %v -> %v", plain.InputModalities, plain.OutputModalities)
+	}
+	if !slices.Equal(plain.Endpoints, []string{scenario.EndpointChat, scenario.EndpointResponses, scenario.EndpointMessages}) {
+		t.Fatalf("plain endpoints = %v", plain.Endpoints)
+	}
+
+	vision := models["vision"]
+	if !slices.Equal(vision.InputModalities, []string{"text", "image"}) || !slices.Equal(vision.OutputModalities, []string{"text"}) {
+		t.Fatalf("vision modalities = %v -> %v", vision.InputModalities, vision.OutputModalities)
+	}
+
+	image := models["image-cap"]
+	if !slices.Equal(image.OutputModalities, []string{"image"}) || !slices.Equal(image.Endpoints, []string{scenario.EndpointImages}) {
+		t.Fatalf("image modality/endpoints = %v %v", image.OutputModalities, image.Endpoints)
+	}
+
+	embed := models["embed-cap"]
+	if !slices.Equal(embed.OutputModalities, []string{"embeddings"}) || !slices.Equal(embed.Endpoints, []string{scenario.EndpointEmbeddings}) || embed.Dimensions != 8 {
+		t.Fatalf("embed metadata = %v %v dimensions %d", embed.OutputModalities, embed.Endpoints, embed.Dimensions)
+	}
+}
+
+func TestModelExplicitModalityConfigWins(t *testing.T) {
+	cfg, err := config.LoadReader(strings.NewReader(`{
+		"models": [{
+			"id":"explicit",
+			"capabilities":["chat","vision"],
+			"input_modalities":["audio"],
+			"output_modalities":["video"],
+			"endpoints":["videos"],
+			"dimensions":12
+		},{
+			"id":"embed-explicit",
+			"output_modalities":["embeddings"],
+			"dimensions":20
+		}]
+	}`), "json")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	explicit := cfg.Models[0]
+	if !slices.Equal(explicit.InputModalities, []string{"audio"}) || !slices.Equal(explicit.OutputModalities, []string{"video"}) ||
+		!slices.Equal(explicit.Endpoints, []string{scenario.EndpointVideos}) || explicit.Dimensions != 12 {
+		t.Fatalf("explicit model was overwritten: %+v", explicit)
+	}
+	if cfg.Models[1].Dimensions != 20 {
+		t.Fatalf("explicit dimensions = %d", cfg.Models[1].Dimensions)
+	}
+	if !slices.Equal(cfg.Models[1].Endpoints, []string{scenario.EndpointEmbeddings}) {
+		t.Fatalf("endpoints were not derived from explicit outputs: %v", cfg.Models[1].Endpoints)
+	}
+}
+
+func TestModelModalityValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		model   string
+		wantErr string
+	}{
+		{"unknown input modality", `{"id":"x","input_modalities":["foo"]}`, `models[0].input_modalities contains unknown modality "foo"`},
+		{"unknown output modality", `{"id":"x","output_modalities":["foo"]}`, `models[0].output_modalities contains unknown modality "foo"`},
+		{"unknown endpoint", `{"id":"x","endpoints":["images.job"]}`, `models[0].endpoints contains unknown endpoint "images.job"`},
+		{"negative dimensions", `{"id":"x","dimensions":-1}`, `models[0].dimensions must be >= 0`},
+		{"embedding dimensions too large", `{"id":"x","output_modalities":["embeddings"],"dimensions":3073}`, `models[0].dimensions must be between 1 and 3072`},
+		{"unknown provider", `{"id":"x","provider":"azure"}`, `models[0].provider must be openai, anthropic, both, all, or openrouter`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadReader(strings.NewReader(`{"models":[`+tc.model+`]}`), "json")
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestOpenRouterProviderIsAcceptedButNotNative(t *testing.T) {
+	cfg, err := config.LoadReader(strings.NewReader(`{"models":[{"id":"or-model","provider":"openrouter"}]}`), "json")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	model := cfg.Models[0]
+	if model.AppliesTo("openai") || model.AppliesTo("anthropic") || model.AppliesTo("openrouter") {
+		t.Fatalf("openrouter-only model must not apply to a native provider: %+v", model)
+	}
+}
+
+func TestDefaultFixtureModelModalities(t *testing.T) {
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatalf("load defaults: %v", err)
+	}
+	if len(cfg.Models) != 14 {
+		t.Fatalf("default model count = %d", len(cfg.Models))
+	}
+	models := map[string]config.Model{}
+	for _, model := range cfg.Models {
+		models[model.ID] = model
+	}
+	for id, want := range map[string]struct {
+		input  []string
+		output []string
+	}{
+		"fake-image":      {[]string{"text", "image"}, []string{"image"}},
+		"fake-video":      {[]string{"text", "image"}, []string{"video"}},
+		"fake-tts":        {[]string{"text"}, []string{"speech"}},
+		"fake-stt":        {[]string{"audio"}, []string{"transcription"}},
+		"fake-embed":      {[]string{"text"}, []string{"embeddings"}},
+		"fake-rerank":     {[]string{"text"}, []string{"rerank"}},
+		"fake-decide":     {[]string{"text", "image"}, []string{"decisions"}},
+		"fake-extract":    {[]string{"text", "image"}, []string{"extraction"}},
+		"fake-audio-chat": {[]string{"text", "audio"}, []string{"text", "audio"}},
+	} {
+		model, ok := models[id]
+		if !ok {
+			t.Fatalf("fixture model %s missing", id)
+		}
+		if model.Provider != "openrouter" || model.OwnedBy != "fakeagents" || model.Created != 1700000000 {
+			t.Fatalf("%s metadata = %+v", id, model)
+		}
+		if !slices.Equal(model.InputModalities, want.input) || !slices.Equal(model.OutputModalities, want.output) {
+			t.Fatalf("%s modalities = %v -> %v", id, model.InputModalities, model.OutputModalities)
+		}
+	}
+	if models["fake-embed"].Dimensions != 8 {
+		t.Fatalf("fake-embed dimensions = %d", models["fake-embed"].Dimensions)
+	}
+	if !slices.Equal(models["fake-decide"].Endpoints, []string{scenario.EndpointDecisions, scenario.EndpointSystemOne}) {
+		t.Fatalf("fake-decide endpoints = %v", models["fake-decide"].Endpoints)
+	}
+	if !slices.Equal(models["fake-audio-chat"].Endpoints, []string{scenario.EndpointChat}) {
+		t.Fatalf("fake-audio-chat endpoints = %v", models["fake-audio-chat"].Endpoints)
+	}
+	if !slices.Equal(models["fake-gpt-4o"].InputModalities, []string{"text", "image"}) ||
+		!slices.Equal(models["fake-gpt-4o"].OutputModalities, []string{"text"}) {
+		t.Fatalf("existing model was not normalized as text chat: %+v", models["fake-gpt-4o"])
+	}
+}
+
+func TestScenarioEndpointValidationUsesCanonicalVocabulary(t *testing.T) {
+	_, err := config.LoadReader(strings.NewReader(`{
+		"scenarios":[{"name":"bad","match":{"endpoints":["images.job"]},"respond":{"type":"text","text":"x"}}]
+	}`), "json")
+	if err == nil || !strings.Contains(err.Error(), `unknown endpoint "images.job"`) {
+		t.Fatalf("expected unknown endpoint error, got %v", err)
+	}
+
+	cfg, err := config.LoadReader(strings.NewReader(`{
+		"scenarios":[{"name":"good","match":{"endpoints":["embeddings"]},"respond":{"type":"text","text":"x"}}]
+	}`), "json")
+	if err != nil {
+		t.Fatalf("canonical OpenRouter endpoint must validate: %v", err)
+	}
+	if len(cfg.Scenarios) == 0 {
+		t.Fatal("scenario missing")
+	}
+}
+
+func TestEndpointPath(t *testing.T) {
+	for endpoint, want := range map[string]string{
+		scenario.EndpointChat:          "/api/v1/chat/completions",
+		scenario.EndpointResponses:     "/api/v1/responses",
+		scenario.EndpointMessages:      "/api/v1/messages",
+		scenario.EndpointImages:        "/api/v1/images",
+		scenario.EndpointVideos:        "/api/v1/videos",
+		scenario.EndpointSpeech:        "/api/v1/audio/speech",
+		scenario.EndpointTranscription: "/api/v1/audio/transcriptions",
+		scenario.EndpointEmbeddings:    "/api/v1/embeddings",
+		scenario.EndpointRerank:        "/api/v1/rerank",
+		scenario.EndpointDecisions:     "/api/alpha/decisions",
+		scenario.EndpointSystemOne:     "/api/v1/systemone",
+		scenario.EndpointExtractions:   "/api/alpha/extractions",
+	} {
+		if got := config.EndpointPath(endpoint); got != want {
+			t.Errorf("EndpointPath(%s) = %q, want %q", endpoint, got, want)
+		}
+	}
+	for _, endpoint := range []string{scenario.EndpointModels, scenario.EndpointImagesContent, scenario.EndpointSpeechContent} {
+		if got := config.EndpointPath(endpoint); got != "" {
+			t.Fatalf("%s endpoint path = %q", endpoint, got)
+		}
+	}
+}
+
+func TestJobsConfigDefaultsAndValidation(t *testing.T) {
+	cfg := config.Default()
+	if cfg.Jobs.StepDelay.D() != 0 || cfg.Jobs.ExpiresAfter.D() != 24*time.Hour || cfg.Jobs.MaxEntries != 200 {
+		t.Fatalf("default jobs config = %+v", cfg.Jobs)
+	}
+
+	loaded, err := config.LoadReader(strings.NewReader(`{
+		"jobs":{"step_delay":"25ms","expires_after":"1h","max_entries":3},
+		"media":{"video_file":"fixture.mp4"}
+	}`), "json")
+	if err != nil {
+		t.Fatalf("load jobs config: %v", err)
+	}
+	if loaded.Jobs.StepDelay.D() != 25*time.Millisecond || loaded.Jobs.ExpiresAfter.D() != time.Hour || loaded.Jobs.MaxEntries != 3 {
+		t.Fatalf("loaded jobs config = %+v", loaded.Jobs)
+	}
+	if loaded.Media.VideoFile != "fixture.mp4" {
+		t.Fatalf("video file = %q", loaded.Media.VideoFile)
+	}
+
+	for name, document := range map[string]string{
+		"negative step delay": `{"jobs":{"step_delay":"-1s"}}`,
+		"negative expiry":     `{"jobs":{"expires_after":"-1s"}}`,
+		"zero max entries":    `{"jobs":{"max_entries":0}}`,
+	} {
+		_, err := config.LoadReader(strings.NewReader(document), "json")
+		if err == nil || !strings.Contains(err.Error(), "jobs.") {
+			t.Fatalf("%s: expected jobs validation error, got %v", name, err)
+		}
+	}
+}
+
+func TestModalityServedTreatsJobRoutesAsBaseModalitySurfaces(t *testing.T) {
+	model := config.Model{Endpoints: []string{scenario.EndpointImages}}
+	for _, endpoint := range []string{scenario.EndpointImages, scenario.EndpointImagesJobs, scenario.EndpointImagesJob, scenario.EndpointImagesContent} {
+		if !model.ModalityServed(endpoint) {
+			t.Fatalf("images model does not serve %s", endpoint)
+		}
+	}
+	if model.ModalityServed(scenario.EndpointVideos) {
+		t.Fatal("images model unexpectedly serves videos")
 	}
 }

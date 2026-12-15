@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/apierr"
 	"github.com/jahrulnr/fakeagents/internal/clock"
 	"github.com/jahrulnr/fakeagents/internal/config"
+	"github.com/jahrulnr/fakeagents/internal/duration"
 	"github.com/jahrulnr/fakeagents/internal/engine"
 	"github.com/jahrulnr/fakeagents/internal/envelope"
 	"github.com/jahrulnr/fakeagents/internal/id"
@@ -389,3 +391,163 @@ func TestToolCallsCanSuppressReasoning(t *testing.T) {
 
 //go:fix inline
 func boolPointer(value bool) *bool { return new(value) }
+
+func TestAllModelsLookupAndResolveAnyModel(t *testing.T) {
+	h := newHarness(t, func(cfg *config.Config) {
+		cfg.Defaults.StrictModels = true
+		cfg.Models = append(cfg.Models, config.Model{
+			ID: "custom-openrouter", Provider: "openrouter", Aliases: []string{"co"},
+		})
+	})
+
+	all := h.engine.AllModels()
+	if len(all) != len(h.cfg.Models) {
+		t.Fatalf("AllModels len = %d, config len = %d", len(all), len(h.cfg.Models))
+	}
+	if !slices.ContainsFunc(all, func(model config.Model) bool { return model.ID == "fake-decide" }) {
+		t.Fatal("AllModels must include openrouter fixtures")
+	}
+	if slices.ContainsFunc(h.engine.Models("openai"), func(model config.Model) bool { return model.Provider == "openrouter" }) {
+		t.Fatal("native provider catalog must not include openrouter-only models")
+	}
+
+	if entry := h.engine.Lookup("FAKE-CLAUDE-SONNET"); entry == nil || entry.ID != "fake-claude-sonnet" {
+		t.Fatalf("Lookup by id = %+v", entry)
+	}
+	if entry := h.engine.Lookup("CO"); entry == nil || entry.ID != "custom-openrouter" {
+		t.Fatalf("Lookup by alias = %+v", entry)
+	}
+	if entry := h.engine.Lookup("missing"); entry != nil {
+		t.Fatalf("Lookup missing = %+v", entry)
+	}
+
+	for _, input := range []string{"", "fake-gpt-4o"} {
+		id, apiErr := h.engine.ResolveAnyModel(input)
+		if apiErr != nil || id != "fake-gpt-4o" {
+			t.Fatalf("ResolveAnyModel(%q) = %q, %v", input, id, apiErr)
+		}
+	}
+	id, apiErr := h.engine.ResolveAnyModel("FAKE-CLAUDE-SONNET")
+	if apiErr != nil || id != "fake-claude-sonnet" {
+		t.Fatalf("cross-provider resolution = %q, %v", id, apiErr)
+	}
+	if _, apiErr = h.engine.ResolveAnyModel("missing"); apiErr == nil {
+		t.Fatal("strict ResolveAnyModel must reject an unknown model")
+	}
+	if _, apiErr = h.engine.ResolveModel("openai", "fake-claude-sonnet"); apiErr == nil {
+		t.Fatal("provider-scoped ResolveModel must still reject cross-provider models")
+	}
+}
+
+func TestResolveAnyModelNonStrictKeepsUnknownIDs(t *testing.T) {
+	h := newHarness(t, nil)
+	id, apiErr := h.engine.ResolveAnyModel("unconfigured-model")
+	if apiErr != nil || id != "unconfigured-model" {
+		t.Fatalf("non-strict resolution = %q, %v", id, apiErr)
+	}
+}
+
+func TestModelsForEndpointAndOutputModality(t *testing.T) {
+	h := newHarness(t, nil)
+
+	images := h.engine.ModelsFor(scenario.EndpointImages, "")
+	if len(images) != 1 || images[0].ID != "fake-image" {
+		t.Fatalf("image models = %+v", images)
+	}
+	decisions := h.engine.ModelsFor(scenario.EndpointSystemOne, "")
+	if len(decisions) != 1 || decisions[0].ID != "fake-decide" {
+		t.Fatalf("systemone models = %+v", decisions)
+	}
+	audio := h.engine.ModelsFor(scenario.EndpointChat, "audio")
+	if len(audio) != 1 || audio[0].ID != "fake-audio-chat" {
+		t.Fatalf("conversational audio models = %+v", audio)
+	}
+	text := h.engine.ModelsFor(scenario.EndpointChat, "text")
+	if len(text) != 6 {
+		t.Fatalf("chat text model count = %d: %+v", len(text), text)
+	}
+	if len(h.engine.ModelsFor(scenario.EndpointImages, "video")) != 0 {
+		t.Fatal("output modality filter must exclude image-only models")
+	}
+}
+
+func TestMergeStepRespondCarriesEmbeddingAndRerank(t *testing.T) {
+	outerEmbedding := &scenario.EmbeddingSpec{Vectors: map[string][]float64{"*": {0.1}}}
+	outerRerank := &scenario.RerankSpec{Scores: map[string]float64{"*": 0.2}}
+	stepEmbedding := &scenario.EmbeddingSpec{Vectors: map[string][]float64{"0": {0.9}}}
+	stepRerank := &scenario.RerankSpec{Scores: map[string]float64{"0": 0.8}, Order: []int{0}}
+	h := newHarness(t, func(cfg *config.Config) {
+		cfg.Scenarios = append(cfg.Scenarios, scenario.Spec{
+			Name:  "modality-steps",
+			Match: scenario.Match{Triggers: []string{"modality-steps"}},
+			Respond: scenario.Respond{
+				Embedding: outerEmbedding,
+				Rerank:    outerRerank,
+				Steps: []scenario.Respond{
+					{},
+					{Embedding: stepEmbedding, Rerank: stepRerank},
+				},
+			},
+		})
+	})
+
+	req := baseRequest()
+	req.Endpoint = scenario.EndpointEmbeddings
+	req.Model = "fake-embed"
+	req.Headers.Set("X-FakeAgents-Scenario", "modality-steps")
+	req.Headers.Set("X-FakeAgents-Step", "0")
+	plan, err := h.engine.Generate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("generate inherited step: %v", err)
+	}
+	if plan.Embedding != outerEmbedding || plan.Rerank != outerRerank {
+		t.Fatalf("step 0 did not inherit outer overrides: %+v %+v", plan.Embedding, plan.Rerank)
+	}
+
+	req.Headers.Set("X-FakeAgents-Step", "1")
+	plan, err = h.engine.Generate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("generate explicit step: %v", err)
+	}
+	if plan.Embedding != stepEmbedding || plan.Rerank != stepRerank {
+		t.Fatalf("step overrides did not win: %+v %+v", plan.Embedding, plan.Rerank)
+	}
+}
+
+func TestJobPlanGenerationAndStepMerge(t *testing.T) {
+	expires := duration.Duration(2 * time.Second)
+	outerJob := &scenario.JobSpec{States: []string{"pending", "completed"}, Error: "outer", Progress: []float64{1, 99}, ExpiresIn: &expires}
+	stepJob := &scenario.JobSpec{States: []string{"pending", "failed"}, Error: "step failed", Progress: []float64{5, 20}}
+	h := newHarness(t, func(cfg *config.Config) {
+		cfg.Scenarios = append(cfg.Scenarios, scenario.Spec{
+			Name:  "job-steps",
+			Match: scenario.Match{Triggers: []string{"job-steps"}},
+			Respond: scenario.Respond{
+				Job:   outerJob,
+				Steps: []scenario.Respond{{}, {Job: stepJob}},
+			},
+		})
+	})
+
+	req := baseRequest()
+	req.Endpoint = scenario.EndpointImagesJobs
+	req.Model = "fake-image"
+	req.Headers.Set("X-FakeAgents-Scenario", "job-steps")
+	req.Headers.Set("X-FakeAgents-Step", "0")
+	plan, err := h.engine.Generate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("generate inherited job step: %v", err)
+	}
+	if plan.Job == nil || !slices.Equal(plan.Job.States, outerJob.States) || plan.Job.Error != "outer" || plan.Job.ExpiresIn != 2*time.Second {
+		t.Fatalf("inherited job plan = %+v", plan.Job)
+	}
+	plan.Job.States[0] = "mutated"
+	req.Headers.Set("X-FakeAgents-Step", "1")
+	plan, err = h.engine.Generate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("generate explicit job step: %v", err)
+	}
+	if plan.Job == nil || !slices.Equal(plan.Job.States, stepJob.States) || plan.Job.Error != "step failed" || plan.Job.ExpiresIn != 0 {
+		t.Fatalf("step job plan = %+v", plan.Job)
+	}
+}

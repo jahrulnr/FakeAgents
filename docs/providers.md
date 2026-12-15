@@ -39,6 +39,305 @@ Cost is calculated using the configured model `pricing` per-token values and
 the simulated token counts. Missing prices default to zero. Fault scenarios
 that suppress the terminal event also suppress `[DONE]`.
 
+## OpenRouter surfaces
+
+All `/api/v1` routes use Bearer authentication when auth is enabled. OpenRouter modality routes, `/api/v1/messages`, and the conversational-audio chat path resolve models across provider affinities. Except for `/api/v1/messages`, validation errors use OpenRouter's envelope:
+
+```json
+{"error":{"code":400,"message":"model must be a non-empty string.","metadata":{"error_type":"invalid_request","param":"model"}}}
+```
+
+The default fixture catalog contains `fake-image`, `fake-video`, `fake-tts`, `fake-stt`, `fake-embed`, `fake-rerank`, `fake-decide`, `fake-extract`, and `fake-audio-chat`. The modality-specific catalog endpoints are `/api/v1/images/models`, `/api/v1/videos/models`, `/api/v1/audio/speech/models`, `/api/v1/audio/transcriptions/models`, `/api/v1/embeddings/models`, and `/api/v1/rerank/models`.
+
+### OpenRouter Messages
+
+`POST /api/v1/messages` speaks Anthropic's Messages wire format rather than OpenRouter's numeric error envelope. It requires only `model` and `messages`; unlike native `/v1/messages`, it does not require `anthropic-version` or `max_tokens`.
+
+```bash
+curl http://127.0.0.1:11110/api/v1/messages \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer sk-fake' \
+  -d '{"model":"fake-claude-sonnet","messages":[{"role":"user","content":"hello"}]}'
+```
+
+Response excerpt:
+
+```json
+{
+  "id": "msg_…",
+  "type": "message",
+  "role": "assistant",
+  "model": "fake-claude-sonnet",
+  "content": [{"type": "text", "text": "…"}],
+  "stop_reason": "end_turn",
+  "usage": {"input_tokens": 12, "output_tokens": 20}
+}
+```
+
+Tools use Anthropic `{name, description, input_schema}` declarations and `tool_use` blocks. With `stream: true`, the route emits named SSE events (`message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop`) and does not use `[DONE]`. Errors keep the Anthropic shape `{"type":"error","error":{"type":"…","message":"…"}}`.
+
+### OpenRouter images
+
+`POST /api/v1/images` generates deterministic PNG or JPEG bytes. `POST /api/v1/images/generations` is the same operation except that it accepts only base64 delivery.
+
+```bash
+curl http://127.0.0.1:11110/api/v1/images \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-image","prompt":"a small blue square","size":"16x16","output_format":"png","response_format":"b64_json"}'
+```
+
+Response excerpt:
+
+```json
+{
+  "created": 1700000000,
+  "data": [{"b64_json": "…base64 png…", "media_type": "image/png"}],
+  "usage": {"prompt_tokens": 8, "completion_tokens": 0, "total_tokens": 8, "cost": 0}
+}
+```
+
+`response_format: "url"` on the canonical route creates an already-completed local job artifact and returns its local content URL; the alias rejects URL delivery. With `stream: true`, the response is SSE whose data frames are raw JSON objects:
+
+```text
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"…"}
+
+data: {"type":"image_generation.completed","b64_json":"…","media_type":"image/png","usage":{…}}
+
+data: [DONE]
+```
+
+Async generation uses `POST /api/v1/images/jobs` with the same prompt fields but no `stream`:
+
+```bash
+curl http://127.0.0.1:11110/api/v1/images/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-image","prompt":"a small blue square","size":"16x16"}'
+
+curl http://127.0.0.1:11110/api/v1/images/jobs/gen-img-…
+curl -o image.png http://127.0.0.1:11110/api/v1/images/jobs/gen-img-…/content
+```
+
+Submission returns 202 with `status: "pending"`, `status_detail: "queued_at_provider"`, and a `polling_url`. Polls progress through the configured job script; completion adds `progress: 100`, `urls`, `expires_at`, and `usage`. The content route is a FakeAgents convenience route and returns the image bytes with the image content type. Incomplete content is 409 and expired content is 410.
+
+### OpenRouter videos
+
+`POST /api/v1/videos` is asynchronous only.
+
+```bash
+curl http://127.0.0.1:11110/api/v1/videos \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-video","prompt":"a deterministic clip","duration":4,"resolution":"720p","aspect_ratio":"16:9"}'
+
+curl http://127.0.0.1:11110/api/v1/videos/gen-vid-…
+curl -o video.mp4 http://127.0.0.1:11110/api/v1/videos/gen-vid-…/content
+```
+
+The 202 submission has the same pending job envelope as images. A completed poll includes `urls` and `unsigned_urls` (both local content URLs; FakeAgents does not sign URLs), `expires_at`, and zero-cost usage:
+
+```json
+{
+  "id": "gen-vid-…",
+  "generation_id": "gen-vid-…",
+  "status": "completed",
+  "urls": ["http://127.0.0.1:11110/api/v1/videos/gen-vid-…/content"],
+  "unsigned_urls": ["http://127.0.0.1:11110/api/v1/videos/gen-vid-…/content"],
+  "usage": {"cost": 0}
+}
+```
+
+The content bytes are a deterministic valid MP4 beginning with an `ftypisom` box and are served as `video/mp4`. Promptless edit-style requests can use validated `input_references`; `callback_url` is rejected; callback delivery is not simulated.
+
+### OpenRouter speech
+
+The exact path is `POST /api/v1/audio/speech`.
+
+```bash
+curl -o speech.pcm http://127.0.0.1:11110/api/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-tts","input":"hello speech","voice":"alloy","response_format":"pcm"}'
+```
+
+Formats are `pcm` (the default), `mp3`, and `wav`, served as `audio/pcm`, `audio/mpeg`, and `audio/wav`. `voice` may be a string or an object with `id`. `input` may be a string or text turns. The bytes come from the embedded or configured fixture; no speech synthesis occurs.
+
+`output_delivery: "url"` returns JSON instead of binary audio:
+
+```json
+{
+  "media_type": "audio/mpeg",
+  "url": "http://127.0.0.1:11110/api/v1/audio/speech/jobs/gen-tts-…/content",
+  "expires_at": 1700000000
+}
+```
+
+`POST /api/v1/audio/speech/jobs` creates an asynchronous speech job using the same input fields. Poll `GET /api/v1/audio/speech/jobs/{jobId}` until completion, then fetch the returned local `url` or `/content`. The jobs route accepts stream/default delivery only; `output_delivery: "url"` is redundant there and is rejected. `stream_format: "sse"`, input references, timestamps, voice cloning, and separate tracks are not simulated.
+
+### OpenRouter transcription
+
+`POST /api/v1/audio/transcriptions` accepts three input shapes. Inline JSON base64:
+
+```bash
+curl http://127.0.0.1:11110/api/v1/audio/transcriptions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-stt","input_audio":{"data":"cHJvYmUgYXVkaW8=","format":"wav"}}'
+```
+
+JSON URL shape:
+
+```json
+{"model":"fake-stt","input_audio":{"url":"https://example.com/call.mp3"}}
+```
+
+Multipart shape:
+
+```bash
+curl http://127.0.0.1:11110/api/v1/audio/transcriptions \
+  -F model=fake-stt \
+  -F file=@sample.wav
+```
+
+A multipart `source_url` field is also accepted. URLs are validated but never fetched. The default JSON response is:
+
+```json
+{
+  "text": "This is a simulated transcription.",
+  "usage": {"cost": 0, "input_tokens": 4, "output_tokens": 25, "seconds": 0.5, "total_tokens": 29}
+}
+```
+
+`response_format: "verbose_json"` adds language, duration, segments, and word entries. `timestamp_granularities: ["word"]` populates fixed word timings. A scenario's text or `media.transcription` controls the transcript; the audio bytes are not transcribed.
+
+### OpenRouter embeddings
+
+`POST /api/v1/embeddings` accepts a string, string array, token array, batch token arrays, contextual chunks, or content-part input.
+
+```bash
+curl http://127.0.0.1:11110/api/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-embed","input":"hello embeddings","dimensions":4}'
+```
+
+Float response excerpt:
+
+```json
+{
+  "object": "list",
+  "id": "gen-emb-…",
+  "model": "fake-embed",
+  "data": [{"object": "embedding", "index": 0, "embedding": [0.1, -0.2, 0.3, 0.4]}],
+  "usage": {"prompt_tokens": 3, "total_tokens": 3, "cost": 0}
+}
+```
+
+Vectors are deterministic and unit-length. `dimensions` may reduce the model dimension but cannot exceed it. `encoding_format: "base64"` encodes little-endian float32 values as one base64 string per item. Scenario overrides are documented in [scenarios.md](scenarios.md#embeddings-and-rerank).
+
+### OpenRouter rerank
+
+`POST /api/v1/rerank` ranks 1–1024 text or text/image documents for a query.
+
+```bash
+curl http://127.0.0.1:11110/api/v1/rerank \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-rerank","query":"reset password","documents":["Billing starts on the first.","Reset your password from account settings."],"top_n":1}'
+```
+
+Response excerpt:
+
+```json
+{
+  "id": "gen-rr-…",
+  "model": "fake-rerank",
+  "provider": "FakeAgents",
+  "results": [
+    {"index": 1, "relevance_score": 0.9, "document": {"text": "Reset your password from account settings."}}
+  ],
+  "usage": {"search_units": 1, "total_tokens": 10, "cost": 0}
+}
+```
+
+Results are sorted by descending score and truncated to `top_n`. Document objects echo normalized `text` and/or `image` fields. Scenario score and order overrides are documented in [scenarios.md](scenarios.md#embeddings-and-rerank).
+
+### Decisions and System One (alpha)
+
+`POST /api/alpha/decisions` and `POST /api/v1/systemone` share the same alpha request/answer contract. Questions support `noul`, `choice`, `score`, and `box` types.
+
+```bash
+curl http://127.0.0.1:11110/api/alpha/decisions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-decide","state":"checkout shows a blank page","questions":{"team":{"type":"choice","instructions":"Which team owns this?","criteria":{"payments":"Checkout, billing, or payments.","frontend":"Rendering or browser issues."}}}}'
+```
+
+Response excerpt:
+
+```json
+{
+  "model": "fake-decide",
+  "provider": "FakeAgents",
+  "answers": {
+    "team": {
+      "type": "choice",
+      "choice": "frontend",
+      "probabilities": {"payments": 0.3, "frontend": 0.7},
+      "confidence": 0.7
+    }
+  },
+  "usage": {"input_tokens": 20, "output_tokens": 8, "cost": 0}
+}
+```
+
+`state` may be a string, object, or array; image assets are validated base64 PNG/JPEG inputs but are not interpreted. System One maps bare `jev-*` ids onto the `typesafe/` namespace. These are alpha shapes.
+
+### Extractions (alpha)
+
+`POST /api/alpha/extractions` extracts typed fields from `state`. Field types include text, number, date, time, datetime, duration, list, estimate, and forecast.
+
+```bash
+curl http://127.0.0.1:11110/api/alpha/extractions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-extract","state":"Invoice INV-2291 total $1080.","reference_date":"2026-10-28","fields":{"invoice_number":{"type":"text"},"total":{"type":"number","unit":"USD","decimals":2}}}'
+```
+
+Response excerpt:
+
+```json
+{
+  "model": "fake-extract",
+  "provider": "FakeAgents",
+  "answers": {
+    "invoice_number": {"type": "text", "value": "simulated", "confidence": 0.9},
+    "total": {"type": "number", "value": 42.5, "unit": "USD", "confidence": 0.9}
+  },
+  "usage": {"input_tokens": 20, "output_tokens": 8}
+}
+```
+
+Unknown top-level or per-field keys are rejected. Assets are validated but not interpreted. This is an alpha shape.
+
+### Conversational audio
+
+`POST /api/v1/chat/completions` emits audio only on the OpenRouter path when `modalities` contains `audio`, the resolved model outputs audio, `stream` is true, and `audio.voice` is present. Formats are `pcm16` (default), `pcm`, `mp3`, and `wav`.
+
+```bash
+curl -N http://127.0.0.1:11110/api/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fake-audio-chat","stream":true,"modalities":["text","audio"],"audio":{"voice":"alloy","format":"pcm16"},"messages":[{"role":"user","content":"speak a short greeting"}]}'
+```
+
+Frame order is deterministic: role frame, text deltas when `text` is requested, exactly four `delta.audio.data` frames, exactly four `delta.audio.transcript` frames, one final frame carrying `finish_reason` and usage, then `[DONE]`:
+
+```text
+data: {"id":"chatcmpl-…","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-…","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"audio":{"data":"…base64 quarter…"}},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-…","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"audio":{"transcript":"…"}},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-…","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop","native_finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"cost":0}}
+
+data: [DONE]
+```
+
+Concatenating the four base64 data fragments and decoding once yields exactly the speech fixture bytes (`pcm16` and `pcm` both use the PCM fixture). Concatenating transcript fragments yields the spoken text. Audio output is a validation error for non-streaming requests and for models that do not advertise audio output.
+
 ## OpenAI Chat Completions
 
 `POST /v1/chat/completions`
@@ -217,12 +516,14 @@ The body requires `max_tokens`. `system` may be a string or an array of text blo
 
 - `text`, `image`, `document`
 - `tool_use` (`id`, `name`, `input`)
-- `tool_result` (`tool_use_id`, `content`, `is_error`)
+- `tool_result` (`tool_use_id`, `content`, `is_error`); `content` may be a string or blocks of `text`, `image`, `document`, or `tool_reference` (`tool_name`)
 - `thinking` (`thinking`, `signature`)
 - `redacted_thinking` (`data`)
 - `search_result`, `container_upload` (accepted/ignored)
 
-`tools` use `{name, description, input_schema}`. `tool_choice` supports `auto`, `any`, `tool`, and `none`. `thinking` supports `enabled` (with `budget_tokens`), `adaptive`, and `disabled`, plus `display: summarized|omitted`. `output_config` supports `effort` and `format: {type: "json_schema", schema}`. `metadata.user_id`, `stop_sequences`, `cache_control`, and `stream` are honored.
+`tools` use `{name, description, input_schema}` and may carry `defer_loading`. `tool_choice` supports `auto`, `any`, `tool`, and `none`. `thinking` supports `enabled` (with `budget_tokens`), `adaptive`, and `disabled`, plus `display: summarized|omitted`. `output_config` supports `effort` and `format: {type: "json_schema", schema}`. `metadata.user_id`, `stop_sequences`, `cache_control`, and `stream` are honored.
+
+FakeAgents accepts and reports the deferred-tool-loading shapes without implementing the API-side loading behavior: it does not reject direct calls to deferred tools, synthesize a `ToolSearch` tool, or model client re-send behavior. With `debug.record_tools`, `/_fakeagents/requests` reports `tools[].defer_loading` and a top-level `tool_references` list with the referenced tool names in request order.
 
 Validation errors that matter for tests:
 
@@ -506,10 +807,20 @@ A tool call on an MCP tool:
 }
 ```
 
+### Sign-in simulation
+
+Set `FAKEAGENTS_ACP_AUTH_FILE` to a file path in the agent's environment to make the ACP agent require a sign-in. `initialize` then advertises two auth methods — `fake-login`, which signs in at once, and `fake-terminal`, a `type: "terminal"` method that is only advertised — and the `auth.logout` capability. `session/new` answers `-32000` (`authentication required`) while the file does not exist. `authenticate` with `fake-login` writes the file, and `logout` removes it. The file is the whole sign-in state, so it survives an agent restart and is shared by every agent process pointed at the same path. Without the variable, the agent needs no sign-in, as before.
+
+### Model list
+
+Set `FAKEAGENTS_ACP_MODELS` to a comma-separated list of model ids to make the ACP agent report them. `session/new` then returns one `configOptions` entry with `category: "model"` whose `currentValue` starts as the first id, and `session/set_config_option` with `configId: "model"` switches the session to another listed id. The choice is reported back only; the simulated turns do not change with it. Without the variable, the agent reports no models and no config options, as before.
+
 ## Known limitations
 
 - No real inference; templates decide the content.
-- Media output is simulated using deterministic fixtures. Video, embeddings, batches, fine-tuning, and realtime APIs are out of scope.
+- Media output is simulated using deterministic fixtures. Batches, fine-tuning, realtime, files, generation history, analytics, and management APIs are out of scope.
+- Async jobs are in memory only; there is no webhook/callback delivery, and job content URLs are local simulator URLs rather than provider-hosted media URLs.
+- Decisions/System One and Extractions implement the alpha shapes described above.
 - Responses `item_reference`, background responses, and `n > 1` are rejected.
 - Encrypted blobs and signatures are FakeAgents-specific.
 - Cache hit/miss behaviour is simulated, not a real prefix cache.

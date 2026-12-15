@@ -21,6 +21,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/engine"
 	"github.com/jahrulnr/fakeagents/internal/httpx"
 	"github.com/jahrulnr/fakeagents/internal/id"
+	"github.com/jahrulnr/fakeagents/internal/job"
 	"github.com/jahrulnr/fakeagents/internal/observe"
 	"github.com/jahrulnr/fakeagents/internal/provider/anthropic"
 	"github.com/jahrulnr/fakeagents/internal/provider/openai"
@@ -48,6 +49,7 @@ type Deps struct {
 	Sessions  session.Tracker
 	Limiter   *ratelimit.Limiter
 	Responses store.Store
+	Jobs      *job.Store
 	Recorder  *observe.Recorder
 	Scenarios *scenario.Set
 	Logger    *slog.Logger
@@ -66,6 +68,7 @@ type Server struct {
 	sessions  session.Tracker
 	limiter   *ratelimit.Limiter
 	responses store.Store
+	jobs      *job.Store
 	recorder  *observe.Recorder
 	scenarios *scenario.Set
 	clock     clock.Clock
@@ -102,6 +105,7 @@ func New(deps Deps) *Server {
 		sessions:  deps.Sessions,
 		limiter:   deps.Limiter,
 		responses: deps.Responses,
+		jobs:      deps.Jobs,
 		recorder:  deps.Recorder,
 		scenarios: deps.Scenarios,
 		clock:     clk,
@@ -215,8 +219,33 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api.json", s.modelsDev)
 	mux.HandleFunc("GET /api/v1/models", s.openRouterModels)
 	mux.HandleFunc("GET /api/v1/model/{id...}", s.openRouterModel)
+	mux.HandleFunc("GET /api/v1/images/models", s.openRouterImageModels)
+	mux.HandleFunc("GET /api/v1/videos/models", s.openRouterVideoModels)
+	mux.HandleFunc("GET /api/v1/embeddings/models", s.openRouterEmbeddingModels)
+	mux.HandleFunc("GET /api/v1/rerank/models", s.openRouterRerankModels)
+	mux.HandleFunc("GET /api/v1/audio/speech/models", s.openRouterSpeechModels)
+	mux.HandleFunc("GET /api/v1/audio/transcriptions/models", s.openRouterTranscriptionModels)
+	mux.HandleFunc("POST /api/v1/images", s.openai.OpenRouterImages)
+	mux.HandleFunc("POST /api/v1/images/generations", s.openai.OpenRouterImages)
+	mux.HandleFunc("POST /api/v1/images/jobs", s.openai.OpenRouterImageJobs)
+	mux.HandleFunc("GET /api/v1/images/jobs/{jobId}", s.openai.OpenRouterImageJob)
+	mux.HandleFunc("GET /api/v1/images/jobs/{jobId}/content", s.openai.OpenRouterImageJobContent)
+	mux.HandleFunc("POST /api/v1/videos", s.openai.OpenRouterVideos)
+	mux.HandleFunc("GET /api/v1/videos/{jobId}", s.openai.OpenRouterVideo)
+	mux.HandleFunc("GET /api/v1/videos/{jobId}/content", s.openai.OpenRouterVideoContent)
+	mux.HandleFunc("POST /api/v1/audio/speech", s.openai.OpenRouterSpeech)
+	mux.HandleFunc("POST /api/v1/audio/speech/jobs", s.openai.OpenRouterSpeechJobs)
+	mux.HandleFunc("GET /api/v1/audio/speech/jobs/{jobId}", s.openai.OpenRouterSpeechJob)
+	mux.HandleFunc("GET /api/v1/audio/speech/jobs/{jobId}/content", s.openai.OpenRouterSpeechJobContent)
+	mux.HandleFunc("POST /api/v1/audio/transcriptions", s.openai.OpenRouterTranscription)
+	mux.HandleFunc("POST /api/v1/embeddings", s.openai.OpenRouterEmbeddings)
+	mux.HandleFunc("POST /api/v1/rerank", s.openai.OpenRouterRerank)
+	mux.HandleFunc("POST /api/alpha/decisions", s.openai.OpenRouterDecisions)
+	mux.HandleFunc("POST /api/v1/systemone", s.openai.OpenRouterSystemOne)
+	mux.HandleFunc("POST /api/alpha/extractions", s.openai.OpenRouterExtractions)
 	mux.HandleFunc("POST /api/v1/chat/completions", s.openai.ChatCompletions)
 	mux.HandleFunc("POST /api/v1/responses", s.openai.Responses)
+	mux.HandleFunc("POST /api/v1/messages", s.anthropic.OpenRouterMessages)
 	mux.HandleFunc("/", s.notFound)
 
 	var handler http.Handler = mux
@@ -384,6 +413,9 @@ func (s *Server) resetHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.responses != nil {
 		s.responses.Reset()
+	}
+	if s.jobs != nil {
+		s.jobs.Reset()
 	}
 	if s.recorder != nil {
 		s.recorder.Reset()

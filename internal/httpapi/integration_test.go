@@ -184,6 +184,25 @@ func errorCode(t *testing.T, body map[string]any) string {
 	return code
 }
 
+// openRouterErrorType returns error.metadata.error_type from an OpenRouter
+// error envelope (the shape /api/v1 and /api/alpha routes render).
+func openRouterErrorType(t *testing.T, body map[string]any) string {
+	t.Helper()
+	detail, ok := body["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing error object: %v", body)
+	}
+	if _, ok := detail["code"].(float64); !ok {
+		t.Fatalf("OpenRouter error.code must be numeric: %v", detail)
+	}
+	metadata, ok := detail["metadata"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing error.metadata: %v", detail)
+	}
+	errorType, _ := metadata["error_type"].(string)
+	return errorType
+}
+
 func TestChatCompletions(t *testing.T) {
 	server := newServer(t, nil)
 	response, body := server.post(t, "/v1/chat/completions", map[string]any{

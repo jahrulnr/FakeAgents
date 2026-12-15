@@ -407,6 +407,7 @@ func (s *Server) wireOptionsFor(r *http.Request, provider string) wire.Options {
 		Provider:   provider,
 		RequestID:  requestID,
 		APIVersion: s.cfg.Providers.Anthropic.APIVersion,
+		Envelope:   wire.EnvelopeForPath(r.URL.Path),
 	}
 }
 

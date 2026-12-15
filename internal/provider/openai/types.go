@@ -35,6 +35,15 @@ type ChatRequest struct {
 	User                string              `json:"user"`
 	Metadata            map[string]string   `json:"metadata"`
 	Store               *bool               `json:"store"`
+	Modalities          []string            `json:"modalities"`
+	Audio               *ChatAudioRequest   `json:"audio"`
+}
+
+// ChatAudioRequest selects conversational audio output on OpenRouter chat
+// completions.
+type ChatAudioRequest struct {
+	Voice  string `json:"voice"`
+	Format string `json:"format"`
 }
 
 // ChatStreamOptions configures usage reporting for streams.
