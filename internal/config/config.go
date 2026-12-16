@@ -1020,6 +1020,12 @@ func defaultModels() []Model {
 			Endpoints: []string{scenario.EndpointEmbeddings}, Dimensions: 8,
 		},
 		{
+			ID: "fake-embed-concept", Provider: "openrouter", DisplayName: "Fake Embed Concept",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 8192, MaxOutputTokens: 1024,
+			InputModalities: []string{"text"}, OutputModalities: []string{"embeddings"},
+			Endpoints: []string{scenario.EndpointEmbeddings}, Dimensions: 8,
+		},
+		{
 			ID: "fake-rerank", Provider: "openrouter", DisplayName: "Fake Rerank",
 			OwnedBy: "fakeagents", Created: created, ContextWindow: 8192, MaxOutputTokens: 1024,
 			InputModalities: []string{"text"}, OutputModalities: []string{"rerank"},

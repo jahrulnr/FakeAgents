@@ -220,6 +220,7 @@ The default catalog includes nine OpenRouter-only fixture models. They are never
 | `fake-tts` | text | speech | `/api/v1/audio/speech` and speech jobs |
 | `fake-stt` | audio | transcription | `/api/v1/audio/transcriptions` |
 | `fake-embed` | text | embeddings | `/api/v1/embeddings` (8 dimensions) |
+| `fake-embed-concept` | text | embeddings | `/api/v1/embeddings` (8 dimensions, concept groups) |
 | `fake-rerank` | text | rerank | `/api/v1/rerank` |
 | `fake-decide` | text, image | decisions | `/api/alpha/decisions`, `/api/v1/systemone` (alpha) |
 | `fake-extract` | text, image | extraction | `/api/alpha/extractions` (alpha) |

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jahrulnr/fakeagents/internal/httpx"
@@ -75,7 +76,9 @@ func (h *Handler) OpenRouterEmbeddings(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, h.options(r), resolveErr)
 		return
 	}
-	if entry := h.engine.Lookup(resolved); entry != nil {
+	entry := h.engine.Lookup(resolved)
+	concept := entry != nil && entry.ID == "fake-embed-concept"
+	if entry != nil {
 		if dimensions == 0 {
 			dimensions = entry.Dimensions
 		}
@@ -98,7 +101,12 @@ func (h *Handler) OpenRouterEmbeddings(w http.ResponseWriter, r *http.Request) {
 
 	data := make([]map[string]any, 0, len(items))
 	for i, text := range items {
-		vector := deterministicEmbedding(plan.Model, text, dimensions, i)
+		var vector []float64
+		if concept {
+			vector = conceptEmbedding(text, dimensions)
+		} else {
+			vector = deterministicEmbedding(plan.Model, text, dimensions, i)
+		}
 		if plan.Embedding != nil {
 			override, ok := plan.Embedding.Vectors[strconv.Itoa(i)]
 			if !ok {
@@ -281,6 +289,53 @@ func deterministicEmbedding(model, text string, dimensions, index int) []float64
 		}
 	}
 	return values
+}
+
+// conceptGroups gives fake-embed-concept its meaning: a text matching a
+// group's words contributes that group's basis vector, so texts sharing a
+// concept land close in cosine space while unrelated texts get the zero
+// vector and cannot score above a similarity threshold by chance.
+var conceptGroups = []struct {
+	name  string
+	words []string
+}{
+	{"credential", []string{"password", "sandi", "passwd", "login", "lupa"}},
+	{"deploy", []string{"deploy", "rilis", "release"}},
+}
+
+func conceptEmbedding(text string, dimensions int) []float64 {
+	matched := make([]bool, len(conceptGroups))
+	for _, token := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r)
+	}) {
+		for i, group := range conceptGroups {
+			if matched[i] {
+				continue
+			}
+			for _, word := range group.words {
+				if token == word {
+					matched[i] = true
+					break
+				}
+			}
+		}
+	}
+	vector := make([]float64, dimensions)
+	norm := 0.0
+	for i, ok := range matched {
+		if ok && i < dimensions {
+			vector[i] = 1
+			norm++
+		}
+	}
+	if norm == 0 {
+		return vector
+	}
+	inv := 1 / math.Sqrt(norm)
+	for i := range vector {
+		vector[i] *= inv
+	}
+	return vector
 }
 
 func embeddingBase64(vector []float64) string {

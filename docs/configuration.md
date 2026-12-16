@@ -253,6 +253,7 @@ The built-in OpenRouter fixtures are:
 | `fake-tts` | text | speech | `audio.speech` |
 | `fake-stt` | audio | transcription | `audio.transcriptions` |
 | `fake-embed` | text | embeddings | `embeddings`, dimensions 8 |
+| `fake-embed-concept` | text | embeddings | `embeddings`, dimensions 8, concept groups |
 | `fake-rerank` | text | rerank | `rerank` |
 | `fake-decide` | text, image | decisions | `decisions`, `systemone` |
 | `fake-extract` | text, image | extraction | `extractions` |

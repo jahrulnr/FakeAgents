@@ -452,7 +452,7 @@ func TestDefaultFixtureModelModalities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load defaults: %v", err)
 	}
-	if len(cfg.Models) != 14 {
+	if len(cfg.Models) != 15 {
 		t.Fatalf("default model count = %d", len(cfg.Models))
 	}
 	models := map[string]config.Model{}
@@ -463,15 +463,16 @@ func TestDefaultFixtureModelModalities(t *testing.T) {
 		input  []string
 		output []string
 	}{
-		"fake-image":      {[]string{"text", "image"}, []string{"image"}},
-		"fake-video":      {[]string{"text", "image"}, []string{"video"}},
-		"fake-tts":        {[]string{"text"}, []string{"speech"}},
-		"fake-stt":        {[]string{"audio"}, []string{"transcription"}},
-		"fake-embed":      {[]string{"text"}, []string{"embeddings"}},
-		"fake-rerank":     {[]string{"text"}, []string{"rerank"}},
-		"fake-decide":     {[]string{"text", "image"}, []string{"decisions"}},
-		"fake-extract":    {[]string{"text", "image"}, []string{"extraction"}},
-		"fake-audio-chat": {[]string{"text", "audio"}, []string{"text", "audio"}},
+		"fake-image":         {[]string{"text", "image"}, []string{"image"}},
+		"fake-video":         {[]string{"text", "image"}, []string{"video"}},
+		"fake-tts":           {[]string{"text"}, []string{"speech"}},
+		"fake-stt":           {[]string{"audio"}, []string{"transcription"}},
+		"fake-embed":         {[]string{"text"}, []string{"embeddings"}},
+		"fake-embed-concept": {[]string{"text"}, []string{"embeddings"}},
+		"fake-rerank":        {[]string{"text"}, []string{"rerank"}},
+		"fake-decide":        {[]string{"text", "image"}, []string{"decisions"}},
+		"fake-extract":       {[]string{"text", "image"}, []string{"extraction"}},
+		"fake-audio-chat":    {[]string{"text", "audio"}, []string{"text", "audio"}},
 	} {
 		model, ok := models[id]
 		if !ok {

@@ -47,7 +47,7 @@ All `/api/v1` routes use Bearer authentication when auth is enabled. OpenRouter 
 {"error":{"code":400,"message":"model must be a non-empty string.","metadata":{"error_type":"invalid_request","param":"model"}}}
 ```
 
-The default fixture catalog contains `fake-image`, `fake-video`, `fake-tts`, `fake-stt`, `fake-embed`, `fake-rerank`, `fake-decide`, `fake-extract`, and `fake-audio-chat`. The modality-specific catalog endpoints are `/api/v1/images/models`, `/api/v1/videos/models`, `/api/v1/audio/speech/models`, `/api/v1/audio/transcriptions/models`, `/api/v1/embeddings/models`, and `/api/v1/rerank/models`.
+The default fixture catalog contains `fake-image`, `fake-video`, `fake-tts`, `fake-stt`, `fake-embed`, `fake-embed-concept`, `fake-rerank`, `fake-decide`, `fake-extract`, and `fake-audio-chat`. The modality-specific catalog endpoints are `/api/v1/images/models`, `/api/v1/videos/models`, `/api/v1/audio/speech/models`, `/api/v1/audio/transcriptions/models`, `/api/v1/embeddings/models`, and `/api/v1/rerank/models`.
 
 ### OpenRouter Messages
 

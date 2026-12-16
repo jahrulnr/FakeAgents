@@ -20,7 +20,7 @@ func TestOpenRouterOutputModalityFilters(t *testing.T) {
 		{"audio", "audio", []string{"fake-audio-chat"}, 1},
 		{"extraction", "extraction", []string{"fake-extract"}, 1},
 		{"union", "image,video", []string{"fake-image", "fake-video"}, 2},
-		{"all", "all", nil, 14},
+		{"all", "all", nil, 15},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := "/api/v1/models"
@@ -50,7 +50,7 @@ func TestOpenRouterOutputModalityFilters(t *testing.T) {
 		t.Fatalf("paginated status = %d: %s", res.StatusCode, body)
 	}
 	page := decodeMap(t, body)
-	if len(page["data"].([]any)) != 10 || page["total_count"] != float64(14) || page["links"].(map[string]any)["next"] == nil {
+	if len(page["data"].([]any)) != 10 || page["total_count"] != float64(15) || page["links"].(map[string]any)["next"] == nil {
 		t.Fatalf("unexpected paginated modality page: %v", page)
 	}
 
@@ -131,14 +131,14 @@ func TestDedicatedModalityCatalogs(t *testing.T) {
 	server := newServer(t, nil)
 	for _, tc := range []struct {
 		path string
-		id   string
+		ids  []string
 	}{
-		{"/api/v1/images/models", "fake-image"},
-		{"/api/v1/videos/models", "fake-video"},
-		{"/api/v1/audio/speech/models", "fake-tts"},
-		{"/api/v1/audio/transcriptions/models", "fake-stt"},
-		{"/api/v1/embeddings/models", "fake-embed"},
-		{"/api/v1/rerank/models", "fake-rerank"},
+		{"/api/v1/images/models", []string{"fake-image"}},
+		{"/api/v1/videos/models", []string{"fake-video"}},
+		{"/api/v1/audio/speech/models", []string{"fake-tts"}},
+		{"/api/v1/audio/transcriptions/models", []string{"fake-stt"}},
+		{"/api/v1/embeddings/models", []string{"fake-embed", "fake-embed-concept"}},
+		{"/api/v1/rerank/models", []string{"fake-rerank"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			res, body := server.get(t, tc.path, nil)
@@ -146,7 +146,7 @@ func TestDedicatedModalityCatalogs(t *testing.T) {
 				t.Fatalf("status = %d: %s", res.StatusCode, body)
 			}
 			data := decodeMap(t, body)["data"].([]any)
-			if len(data) != 1 || data[0].(map[string]any)["id"] != tc.id {
+			if got := catalogIDs(data); !slices.Equal(got, tc.ids) {
 				t.Fatalf("catalog entries = %v", data)
 			}
 		})
@@ -198,11 +198,21 @@ func TestDedicatedCatalogFieldSets(t *testing.T) {
 		t.Fatalf("transcription modalities = %v", entry)
 	}
 
-	entry = getOnlyCatalogEntry(t, server, "/api/v1/embeddings/models")
-	parameters = entry["supported_parameters"].(map[string]any)
-	if entry["dimensions"] != float64(8) || parameters["dimensions"].(map[string]any)["max"] != float64(8) ||
-		!slices.Contains(anyStrings(parameters["encoding_format"].(map[string]any)["values"]), "base64") {
-		t.Fatalf("embedding entry = %v", entry)
+	res, embeddingCatalog := server.get(t, "/api/v1/embeddings/models", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("embeddings catalog status = %d: %s", res.StatusCode, embeddingCatalog)
+	}
+	embeddingEntries := decodeMap(t, embeddingCatalog)["data"].([]any)
+	if len(embeddingEntries) != 2 {
+		t.Fatalf("embedding entries = %v", embeddingEntries)
+	}
+	for _, item := range embeddingEntries {
+		entry := item.(map[string]any)
+		parameters := entry["supported_parameters"].(map[string]any)
+		if entry["dimensions"] != float64(8) || parameters["dimensions"].(map[string]any)["max"] != float64(8) ||
+			!slices.Contains(anyStrings(parameters["encoding_format"].(map[string]any)["values"]), "base64") {
+			t.Fatalf("embedding entry = %v", entry)
+		}
 	}
 
 	entry = getOnlyCatalogEntry(t, server, "/api/v1/rerank/models")
