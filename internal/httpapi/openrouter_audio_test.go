@@ -209,6 +209,55 @@ func TestOpenRouterConversationalAudioValidationOrder(t *testing.T) {
 	}
 }
 
+// A music model answers the cookbook's shape — modalities with audio,
+// stream true, and no audio parameter — with the encoded-file fixture,
+// and its catalog entry bills per request so clients classify it as
+// music, not chat audio.
+func TestOpenRouterMusicNeedsNoAudioParameter(t *testing.T) {
+	server := newServer(t, nil)
+
+	res, body := server.get(t, "/api/v1/model/fake-music", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("model status = %d: %s", res.StatusCode, body)
+	}
+	pricing := decodeMap(t, body)["data"].(map[string]any)["pricing"].(map[string]any)
+	if pricing["request"] != "0.05" || pricing["prompt"] != "0" || pricing["completion"] != "0" {
+		t.Fatalf("fake-music pricing = %v", pricing)
+	}
+
+	response := server.postStream(t, "/api/v1/chat/completions", map[string]any{
+		"model":      "fake-music",
+		"stream":     true,
+		"modalities": []string{"audio", "text"},
+		"messages":   []map[string]any{{"role": "user", "content": "a chiptune loop"}},
+	}, nil)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", response.StatusCode)
+	}
+	events := readSSE(t, response)
+	var encoded strings.Builder
+	audioFrames := 0
+	for _, event := range events {
+		if event.Data == "[DONE]" {
+			continue
+		}
+		delta := decodeMap(t, []byte(event.Data))["choices"].([]any)[0].(map[string]any)["delta"].(map[string]any)
+		if audio, ok := delta["audio"].(map[string]any); ok {
+			if fragment, ok := audio["data"].(string); ok {
+				audioFrames++
+				encoded.WriteString(fragment)
+			}
+		}
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded.String())
+	if err != nil || audioFrames == 0 {
+		t.Fatalf("audio frames = %d decode err = %v", audioFrames, err)
+	}
+	if !bytes.HasPrefix(decoded, []byte("RIFF")) {
+		t.Fatalf("music fixture is not an encoded file: % x", decoded[:8])
+	}
+}
+
 func TestOpenRouterMalformedAudioInputPartsDoNotPanic(t *testing.T) {
 	server := newServer(t, nil)
 	response, body := server.post(t, "/api/v1/chat/completions", map[string]any{

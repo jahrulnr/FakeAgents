@@ -15,12 +15,12 @@ func TestOpenRouterOutputModalityFilters(t *testing.T) {
 		want  []string
 		count int
 	}{
-		{"default is text", "", nil, 6},
+		{"default is text", "", nil, 7},
 		{"decisions", "decisions", []string{"fake-decide"}, 1},
-		{"audio", "audio", []string{"fake-audio-chat"}, 1},
+		{"audio", "audio", []string{"fake-audio-chat", "fake-music"}, 2},
 		{"extraction", "extraction", []string{"fake-extract"}, 1},
 		{"union", "image,video", []string{"fake-image", "fake-video"}, 2},
-		{"all", "all", nil, 15},
+		{"all", "all", nil, 16},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := "/api/v1/models"
@@ -50,7 +50,7 @@ func TestOpenRouterOutputModalityFilters(t *testing.T) {
 		t.Fatalf("paginated status = %d: %s", res.StatusCode, body)
 	}
 	page := decodeMap(t, body)
-	if len(page["data"].([]any)) != 10 || page["total_count"] != float64(15) || page["links"].(map[string]any)["next"] == nil {
+	if len(page["data"].([]any)) != 10 || page["total_count"] != float64(16) || page["links"].(map[string]any)["next"] == nil {
 		t.Fatalf("unexpected paginated modality page: %v", page)
 	}
 

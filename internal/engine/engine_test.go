@@ -459,11 +459,11 @@ func TestModelsForEndpointAndOutputModality(t *testing.T) {
 		t.Fatalf("systemone models = %+v", decisions)
 	}
 	audio := h.engine.ModelsFor(scenario.EndpointChat, "audio")
-	if len(audio) != 1 || audio[0].ID != "fake-audio-chat" {
+	if len(audio) != 2 || audio[0].ID != "fake-audio-chat" || audio[1].ID != "fake-music" {
 		t.Fatalf("conversational audio models = %+v", audio)
 	}
 	text := h.engine.ModelsFor(scenario.EndpointChat, "text")
-	if len(text) != 6 {
+	if len(text) != 7 {
 		t.Fatalf("chat text model count = %d: %+v", len(text), text)
 	}
 	if len(h.engine.ModelsFor(scenario.EndpointImages, "video")) != 0 {

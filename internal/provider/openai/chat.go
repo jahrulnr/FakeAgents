@@ -135,7 +135,8 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if audioRequested {
-		if entry := h.engine.Lookup(model); entry == nil || !entry.OutputsModality("audio") {
+		entry := h.engine.Lookup(model)
+		if entry == nil || !entry.OutputsModality("audio") {
 			h.mediaError(w, r, "model", "Model \""+model+"\" does not serve audio output.")
 			return
 		}
@@ -143,14 +144,23 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 			h.mediaError(w, r, "stream", "Audio output requires stream: true.")
 			return
 		}
+		// Music models (per-request priced, no token price) take no audio
+		// parameter — the OpenRouter cookbook omits voice and format — so
+		// neither is required of them. Their output is an encoded file,
+		// not the headerless PCM voice models answer, so the fixture
+		// defaults to wav.
+		music := entry.GeneratesMusic()
 		voice, format := "", "pcm16"
+		if music {
+			format = "wav"
+		}
 		if body.Audio != nil {
 			voice = body.Audio.Voice
 			if strings.TrimSpace(body.Audio.Format) != "" {
 				format = strings.ToLower(strings.TrimSpace(body.Audio.Format))
 			}
 		}
-		if strings.TrimSpace(voice) == "" {
+		if !music && strings.TrimSpace(voice) == "" {
 			h.mediaError(w, r, "audio.voice", "audio.voice is required.")
 			return
 		}

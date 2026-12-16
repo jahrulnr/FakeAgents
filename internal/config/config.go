@@ -361,6 +361,25 @@ func (m Model) OutputsModality(modality string) bool {
 	return false
 }
 
+// GeneratesMusic reports whether the entry bills per request with no
+// token price — the shape a music catalog classifies as a music model:
+// audio output plus a positive request rate and no positive token rate.
+func (m Model) GeneratesMusic() bool {
+	if !m.OutputsModality("audio") {
+		return false
+	}
+	request, err := strconv.ParseFloat(m.Pricing["request"], 64)
+	if err != nil || request <= 0 {
+		return false
+	}
+	for _, key := range []string{"prompt", "completion", "input_cache_read", "input_cache_write"} {
+		if price, err := strconv.ParseFloat(m.Pricing[key], 64); err == nil && price > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // ModalityServed reports whether the model is served by endpoint. Async job
 // routes are lifecycle surfaces of their base modality endpoint, not separate
 // model capabilities.
@@ -1048,6 +1067,13 @@ func defaultModels() []Model {
 			OwnedBy: "fakeagents", Created: created, ContextWindow: 128000, MaxOutputTokens: 16384,
 			InputModalities: []string{"text", "audio"}, OutputModalities: []string{"text", "audio"},
 			Endpoints: []string{scenario.EndpointChat},
+		},
+		{
+			ID: "fake-music", Provider: "openrouter", DisplayName: "Fake Music",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
+			InputModalities: []string{"text", "image"}, OutputModalities: []string{"text", "audio"},
+			Endpoints: []string{scenario.EndpointChat},
+			Pricing:   map[string]string{"request": "0.05"},
 		},
 	}
 }

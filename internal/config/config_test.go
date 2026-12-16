@@ -452,7 +452,7 @@ func TestDefaultFixtureModelModalities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load defaults: %v", err)
 	}
-	if len(cfg.Models) != 15 {
+	if len(cfg.Models) != 16 {
 		t.Fatalf("default model count = %d", len(cfg.Models))
 	}
 	models := map[string]config.Model{}
@@ -473,6 +473,7 @@ func TestDefaultFixtureModelModalities(t *testing.T) {
 		"fake-decide":        {[]string{"text", "image"}, []string{"decisions"}},
 		"fake-extract":       {[]string{"text", "image"}, []string{"extraction"}},
 		"fake-audio-chat":    {[]string{"text", "audio"}, []string{"text", "audio"}},
+		"fake-music":         {[]string{"text", "image"}, []string{"text", "audio"}},
 	} {
 		model, ok := models[id]
 		if !ok {
@@ -493,6 +494,12 @@ func TestDefaultFixtureModelModalities(t *testing.T) {
 	}
 	if !slices.Equal(models["fake-audio-chat"].Endpoints, []string{scenario.EndpointChat}) {
 		t.Fatalf("fake-audio-chat endpoints = %v", models["fake-audio-chat"].Endpoints)
+	}
+	if !models["fake-music"].GeneratesMusic() || models["fake-music"].Pricing["request"] != "0.05" {
+		t.Fatalf("fake-music must bill per request with no token price: %+v", models["fake-music"])
+	}
+	if models["fake-audio-chat"].GeneratesMusic() {
+		t.Fatal("fake-audio-chat is token-priced chat audio, not music")
 	}
 	if !slices.Equal(models["fake-gpt-4o"].InputModalities, []string{"text", "image"}) ||
 		!slices.Equal(models["fake-gpt-4o"].OutputModalities, []string{"text"}) {
