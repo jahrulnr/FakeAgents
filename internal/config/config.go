@@ -503,11 +503,12 @@ type Providers struct {
 // ACP configures the Agent Client Protocol (ACP) surface exposed by the
 // `fakeagents acp` stdio agent.
 type ACP struct {
-	Title          string `json:"title,omitempty" yaml:"title,omitempty"`
-	Permission     string `json:"permission,omitempty" yaml:"permission,omitempty"` // never | mutating | always
-	UseClientTools *bool  `json:"use_client_tools,omitempty" yaml:"use_client_tools,omitempty"`
-	MaxTurns       int    `json:"max_turns,omitempty" yaml:"max_turns,omitempty"`
-	MCP            ACPMCP `json:"mcp" yaml:"mcp"`
+	Title          string            `json:"title,omitempty" yaml:"title,omitempty"`
+	Permission     string            `json:"permission,omitempty" yaml:"permission,omitempty"` // never | mutating | always
+	UseClientTools *bool             `json:"use_client_tools,omitempty" yaml:"use_client_tools,omitempty"`
+	MaxTurns       int               `json:"max_turns,omitempty" yaml:"max_turns,omitempty"`
+	CancelDelay    duration.Duration `json:"cancel_delay,omitempty" yaml:"cancel_delay,omitempty"`
+	MCP            ACPMCP            `json:"mcp" yaml:"mcp"`
 }
 
 // ACPMCP configures the MCP tool servers the ACP agent connects to. A client
@@ -1236,6 +1237,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Providers.ACP.MaxTurns < 0 {
 		add("providers.acp.max_turns must be >= 0")
+	}
+	if c.Providers.ACP.CancelDelay.D() < 0 {
+		add("providers.acp.cancel_delay must be >= 0")
 	}
 	names := make(map[string]bool, len(c.Providers.ACP.MCP.Servers))
 	for i, server := range c.Providers.ACP.MCP.Servers {

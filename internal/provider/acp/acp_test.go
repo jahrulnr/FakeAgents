@@ -16,6 +16,7 @@ import (
 
 	"github.com/jahrulnr/fakeagents/internal/clock"
 	"github.com/jahrulnr/fakeagents/internal/config"
+	"github.com/jahrulnr/fakeagents/internal/duration"
 	"github.com/jahrulnr/fakeagents/internal/engine"
 	"github.com/jahrulnr/fakeagents/internal/envelope"
 	"github.com/jahrulnr/fakeagents/internal/id"
@@ -830,6 +831,58 @@ func TestSameSessionSerialized(t *testing.T) {
 // TestCancelDuringDelegation cancels while the agent waits on a delegated
 // fs/read_text_file; the next engine iteration must see the cancelled context
 // and map it to the cancelled stop reason.
+func TestCancelDelayKeepsTurnRunningUntilCancelLands(t *testing.T) {
+	const delay = 400 * time.Millisecond
+	h := newHarness(t, func(c *config.Config) {
+		c.Providers.ACP.Permission = "always"
+		c.Providers.ACP.CancelDelay = duration.Duration(delay)
+	})
+	h.initialize(t, map[string]any{})
+	sid := h.newSession(t)
+
+	permissionSeen := make(chan struct{}, 1)
+	h.client.onInvoke = func(c *client, msg *rpc) {
+		if msg.Method == "session/request_permission" {
+			permissionSeen <- struct{}{}
+		}
+	}
+
+	done := make(chan *rpc, 1)
+	go func() {
+		res, _ := h.client.call(t, "session/prompt", map[string]any{
+			"sessionId": sid,
+			"prompt":    []any{map[string]any{"type": "text", "text": "tool please"}},
+			"_meta":     map[string]any{"fakeagents": map[string]any{"scenario": "tool-call"}},
+		})
+		done <- res
+	}()
+
+	select {
+	case <-permissionSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no permission request received")
+	}
+
+	sent := time.Now()
+	h.client.notify("session/cancel", map[string]any{"sessionId": sid})
+	var out *rpc
+	select {
+	case out = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("turn did not stop after session/cancel")
+	}
+	if took := time.Since(sent); took < delay {
+		t.Fatalf("turn stopped %v after session/cancel, before cancel_delay %v", took, delay)
+	}
+	var parsed struct {
+		StopReason string `json:"stopReason"`
+	}
+	_ = json.Unmarshal(out.Result, &parsed)
+	if parsed.StopReason != "cancelled" {
+		t.Fatalf("stopReason = %q (result=%s)", parsed.StopReason, out.Result)
+	}
+}
+
 func TestCancelDuringDelegation(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.Providers.ACP.Permission = "never" })
 	h.initialize(t, map[string]any{"fs": map[string]any{"readTextFile": true}})

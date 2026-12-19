@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jahrulnr/fakeagents/internal/clock"
 	"github.com/jahrulnr/fakeagents/internal/config"
@@ -202,7 +203,7 @@ func (a *Agent) notify(_ context.Context, msg *rpcMessage) {
 	case methodSessionCancel:
 		var params sessionIDParams
 		if err := json.Unmarshal(msg.Params, &params); err == nil {
-			a.cancelSession(params.SessionID)
+			a.cancelSession(params.SessionID, a.cfg.Providers.ACP.CancelDelay.D())
 		}
 	case methodCancelRequest:
 		var params cancelRequestParams
@@ -386,14 +387,21 @@ func (a *Agent) lookup(sessionID string) (*acpSession, *rpcError) {
 	return sess, nil
 }
 
-// cancelSession cancels the in-flight prompt turn of a session, if any.
-func (a *Agent) cancelSession(sessionID string) {
+// cancelSession cancels the in-flight prompt turn of a session, if any. after
+// holds the cancel back so the turn keeps streaming meanwhile, as a slow agent
+// does before it stops.
+func (a *Agent) cancelSession(sessionID string, after time.Duration) {
 	a.mu.Lock()
 	cancel := a.cancels[sessionID]
 	a.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if cancel == nil {
+		return
 	}
+	if after > 0 {
+		time.AfterFunc(after, cancel)
+		return
+	}
+	cancel()
 }
 
 // onSessionSetMode switches one session's ACP mode. The choice is
@@ -481,7 +489,7 @@ func (a *Agent) onSessionClose(params json.RawMessage) (any, *rpcError) {
 	if notFound != nil {
 		return nil, notFound
 	}
-	a.cancelSession(p.SessionID)
+	a.cancelSession(p.SessionID, 0)
 	a.mu.Lock()
 	delete(a.rooms, p.SessionID)
 	a.mu.Unlock()
