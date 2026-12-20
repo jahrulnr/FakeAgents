@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -138,8 +139,11 @@ func TestACPAuthenticateWritesAuthFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("auth file mode = %o, want 600", perm)
+	// Windows has no POSIX permission bits; os.WriteFile's mode is ignored.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("auth file mode = %o, want 600", perm)
+		}
 	}
 	h.newSession(t)
 }
