@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -312,11 +313,8 @@ func conceptEmbedding(text string, dimensions int) []float64 {
 			if matched[i] {
 				continue
 			}
-			for _, word := range group.words {
-				if token == word {
-					matched[i] = true
-					break
-				}
+			if slices.Contains(group.words, token) {
+				matched[i] = true
 			}
 		}
 	}

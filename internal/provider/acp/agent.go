@@ -92,7 +92,7 @@ func New(deps Deps) *Agent {
 	var models []string
 	if raw := os.Getenv("FAKEAGENTS_ACP_MODELS"); raw != "" {
 		seen := map[string]bool{}
-		for _, m := range strings.Split(raw, ",") {
+		for m := range strings.SplitSeq(raw, ",") {
 			m = strings.TrimSpace(m)
 			if m == "" || seen[m] {
 				continue
