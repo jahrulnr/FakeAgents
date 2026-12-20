@@ -21,6 +21,13 @@ type openRouterSpeechRequest struct {
 	OutputDelivery string
 }
 
+func (h *Handler) defaultSpeechVoice(modelID string) string {
+	if model := h.engine.Lookup(modelID); model != nil {
+		return model.DefaultVoice
+	}
+	return ""
+}
+
 var openRouterSpeechContentTypes = map[string]string{
 	"mp3": "audio/mpeg",
 	"pcm": "audio/pcm",
@@ -209,6 +216,9 @@ func (h *Handler) parseOpenRouterSpeechRequest(w http.ResponseWriter, r *http.Re
 		voiceName = voice
 	case map[string]any:
 		voiceName, _ = voice["id"].(string)
+	}
+	if strings.TrimSpace(voiceName) == "" {
+		voiceName = h.defaultSpeechVoice(req.Model)
 	}
 	if strings.TrimSpace(voiceName) == "" {
 		return fail("voice", "voice is required.")

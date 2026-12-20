@@ -85,6 +85,9 @@ func (h *Handler) Speech(w http.ResponseWriter, r *http.Request) {
 		voiceName = voiceObject.ID
 	}
 	if strings.TrimSpace(voiceName) == "" {
+		voiceName = h.defaultSpeechVoice(req.Model)
+	}
+	if strings.TrimSpace(voiceName) == "" {
 		h.mediaError(w, r, "voice", "voice is required.")
 		return
 	}

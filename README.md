@@ -211,13 +211,14 @@ print(message.content[0].text)
 
 ### OpenRouter fixture models and errors
 
-The default catalog includes nine OpenRouter-only fixture models. They are never selected as native OpenAI or Anthropic models, but strict OpenRouter routes resolve them across provider affinities.
+The default catalog includes twelve OpenRouter-only fixture models. They are never selected as native OpenAI or Anthropic models, but strict OpenRouter routes resolve them across provider affinities.
 
 | Model | Input modalities | Output modalities | Surface |
 |---|---|---|---|
 | `fake-image` | text, image | image | `/api/v1/images` and image jobs |
 | `fake-video` | text, image | video | `/api/v1/videos` |
 | `fake-tts` | text | speech | `/api/v1/audio/speech` and speech jobs |
+| `fish-audio/s3-pro:free` | text | speech | `/api/v1/audio/speech` (voice is optional for fish-audio/s3-pro:free, as on OpenRouter) |
 | `fake-stt` | audio | transcription | `/api/v1/audio/transcriptions` |
 | `fake-embed` | text | embeddings | `/api/v1/embeddings` (8 dimensions) |
 | `fake-embed-concept` | text | embeddings | `/api/v1/embeddings` (8 dimensions, concept groups) |

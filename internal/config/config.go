@@ -255,6 +255,7 @@ type Model struct {
 
 	InputModalities  []string `json:"input_modalities,omitempty" yaml:"input_modalities,omitempty"`
 	OutputModalities []string `json:"output_modalities,omitempty" yaml:"output_modalities,omitempty"`
+	DefaultVoice     string   `json:"default_voice,omitempty" yaml:"default_voice,omitempty"`
 	Endpoints        []string `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
 	Dimensions       int      `json:"dimensions,omitempty" yaml:"dimensions,omitempty"`
 }
@@ -1026,6 +1027,13 @@ func defaultModels() []Model {
 			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
 			InputModalities: []string{"text"}, OutputModalities: []string{"speech"},
 			Endpoints: []string{scenario.EndpointSpeech},
+		},
+		{
+			ID: "fish-audio/s3-pro:free", Provider: "openrouter", DisplayName: "Fish Audio: S3 Pro (free)",
+			OwnedBy: "fakeagents", Created: created, ContextWindow: 32000, MaxOutputTokens: 4096,
+			InputModalities: []string{"text"}, OutputModalities: []string{"speech"}, DefaultVoice: "fish-default",
+			Endpoints: []string{scenario.EndpointSpeech},
+			Pricing:   map[string]string{"prompt": "0", "completion": "0"},
 		},
 		{
 			ID: "fake-stt", Provider: "openrouter", DisplayName: "Fake STT",

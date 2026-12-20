@@ -140,6 +140,7 @@ func TestSaveRoundTrip(t *testing.T) {
 	path := filepath.Join(dir, "fakeagents.json")
 	cfg := config.Default()
 	cfg.Server.Port = 9111
+	cfg.Models[0].DefaultVoice = "saved-voice"
 	if err := config.Save(path, cfg, "json"); err != nil {
 		t.Fatalf("save: %v", err)
 	}
@@ -149,6 +150,23 @@ func TestSaveRoundTrip(t *testing.T) {
 	}
 	if loaded.Server.Port != 9111 {
 		t.Fatalf("port = %d", loaded.Server.Port)
+	}
+	if loaded.Models[0].DefaultVoice != "saved-voice" {
+		t.Fatalf("default voice = %q", loaded.Models[0].DefaultVoice)
+	}
+}
+
+func TestModelDefaultVoiceLoadsFromYAML(t *testing.T) {
+	cfg, err := config.LoadReader(strings.NewReader(`models:
+  - id: fish-audio/s3-pro:free
+    output_modalities: [speech]
+    default_voice: fish-default
+`), "yaml")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := cfg.Models[0].DefaultVoice; got != "fish-default" {
+		t.Fatalf("default voice = %q", got)
 	}
 }
 
@@ -452,7 +470,7 @@ func TestDefaultFixtureModelModalities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load defaults: %v", err)
 	}
-	if len(cfg.Models) != 16 {
+	if len(cfg.Models) != 17 {
 		t.Fatalf("default model count = %d", len(cfg.Models))
 	}
 	models := map[string]config.Model{}
@@ -463,17 +481,18 @@ func TestDefaultFixtureModelModalities(t *testing.T) {
 		input  []string
 		output []string
 	}{
-		"fake-image":         {[]string{"text", "image"}, []string{"image"}},
-		"fake-video":         {[]string{"text", "image"}, []string{"video"}},
-		"fake-tts":           {[]string{"text"}, []string{"speech"}},
-		"fake-stt":           {[]string{"audio"}, []string{"transcription"}},
-		"fake-embed":         {[]string{"text"}, []string{"embeddings"}},
-		"fake-embed-concept": {[]string{"text"}, []string{"embeddings"}},
-		"fake-rerank":        {[]string{"text"}, []string{"rerank"}},
-		"fake-decide":        {[]string{"text", "image"}, []string{"decisions"}},
-		"fake-extract":       {[]string{"text", "image"}, []string{"extraction"}},
-		"fake-audio-chat":    {[]string{"text", "audio"}, []string{"text", "audio"}},
-		"fake-music":         {[]string{"text", "image"}, []string{"text", "audio"}},
+		"fake-image":             {[]string{"text", "image"}, []string{"image"}},
+		"fake-video":             {[]string{"text", "image"}, []string{"video"}},
+		"fake-tts":               {[]string{"text"}, []string{"speech"}},
+		"fish-audio/s3-pro:free": {[]string{"text"}, []string{"speech"}},
+		"fake-stt":               {[]string{"audio"}, []string{"transcription"}},
+		"fake-embed":             {[]string{"text"}, []string{"embeddings"}},
+		"fake-embed-concept":     {[]string{"text"}, []string{"embeddings"}},
+		"fake-rerank":            {[]string{"text"}, []string{"rerank"}},
+		"fake-decide":            {[]string{"text", "image"}, []string{"decisions"}},
+		"fake-extract":           {[]string{"text", "image"}, []string{"extraction"}},
+		"fake-audio-chat":        {[]string{"text", "audio"}, []string{"text", "audio"}},
+		"fake-music":             {[]string{"text", "image"}, []string{"text", "audio"}},
 	} {
 		model, ok := models[id]
 		if !ok {
@@ -488,6 +507,12 @@ func TestDefaultFixtureModelModalities(t *testing.T) {
 	}
 	if models["fake-embed"].Dimensions != 8 {
 		t.Fatalf("fake-embed dimensions = %d", models["fake-embed"].Dimensions)
+	}
+	if models["fish-audio/s3-pro:free"].DefaultVoice != "fish-default" {
+		t.Fatalf("fish default voice = %q", models["fish-audio/s3-pro:free"].DefaultVoice)
+	}
+	if models["fake-tts"].DefaultVoice != "" {
+		t.Fatalf("fake-tts unexpectedly has a default voice: %q", models["fake-tts"].DefaultVoice)
 	}
 	if !slices.Equal(models["fake-decide"].Endpoints, []string{scenario.EndpointDecisions, scenario.EndpointSystemOne}) {
 		t.Fatalf("fake-decide endpoints = %v", models["fake-decide"].Endpoints)

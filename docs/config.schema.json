@@ -731,6 +731,9 @@
             ]
           }
         },
+        "default_voice": {
+          "type": "string"
+        },
         "endpoints": {
           "type": "array",
           "items": {

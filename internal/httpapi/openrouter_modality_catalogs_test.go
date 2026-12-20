@@ -20,7 +20,7 @@ func TestOpenRouterOutputModalityFilters(t *testing.T) {
 		{"audio", "audio", []string{"fake-audio-chat", "fake-music"}, 2},
 		{"extraction", "extraction", []string{"fake-extract"}, 1},
 		{"union", "image,video", []string{"fake-image", "fake-video"}, 2},
-		{"all", "all", nil, 16},
+		{"all", "all", nil, 17},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := "/api/v1/models"
@@ -50,7 +50,7 @@ func TestOpenRouterOutputModalityFilters(t *testing.T) {
 		t.Fatalf("paginated status = %d: %s", res.StatusCode, body)
 	}
 	page := decodeMap(t, body)
-	if len(page["data"].([]any)) != 10 || page["total_count"] != float64(16) || page["links"].(map[string]any)["next"] == nil {
+	if len(page["data"].([]any)) != 10 || page["total_count"] != float64(17) || page["links"].(map[string]any)["next"] == nil {
 		t.Fatalf("unexpected paginated modality page: %v", page)
 	}
 
@@ -135,7 +135,7 @@ func TestDedicatedModalityCatalogs(t *testing.T) {
 	}{
 		{"/api/v1/images/models", []string{"fake-image"}},
 		{"/api/v1/videos/models", []string{"fake-video"}},
-		{"/api/v1/audio/speech/models", []string{"fake-tts"}},
+		{"/api/v1/audio/speech/models", []string{"fake-tts", "fish-audio/s3-pro:free"}},
 		{"/api/v1/audio/transcriptions/models", []string{"fake-stt"}},
 		{"/api/v1/embeddings/models", []string{"fake-embed", "fake-embed-concept"}},
 		{"/api/v1/rerank/models", []string{"fake-rerank"}},
@@ -176,7 +176,21 @@ func TestDedicatedCatalogFieldSets(t *testing.T) {
 		t.Fatalf("video entry = %v", entry)
 	}
 
-	entry = getOnlyCatalogEntry(t, server, "/api/v1/audio/speech/models")
+	res, speechCatalog := server.get(t, "/api/v1/audio/speech/models", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("speech catalog status = %d: %s", res.StatusCode, speechCatalog)
+	}
+	entry = map[string]any{}
+	for _, item := range decodeMap(t, speechCatalog)["data"].([]any) {
+		candidate := item.(map[string]any)
+		if candidate["id"] == "fake-tts" {
+			entry = candidate
+			break
+		}
+	}
+	if len(entry) == 0 {
+		t.Fatalf("fake-tts missing from speech catalog: %s", speechCatalog)
+	}
 	parameters = entry["supported_parameters"].(map[string]any)
 	if !slices.Contains(anyStrings(parameters["voice"].(map[string]any)["values"]), "en_paul_neutral") ||
 		!slices.Contains(anyStrings(parameters["output_delivery"].(map[string]any)["values"]), "stream") {

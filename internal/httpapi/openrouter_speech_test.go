@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,62 @@ func TestOpenRouterSpeechFormatsDeliveryAndValidation(t *testing.T) {
 		if res.StatusCode != http.StatusBadRequest {
 			t.Fatalf("%s status = %d, want 400: %s", name, res.StatusCode, raw)
 		}
+	}
+}
+
+func TestOpenRouterSpeechCatalogIncludesFreeFishModel(t *testing.T) {
+	server := newServer(t, nil)
+	res, raw := server.get(t, "/api/v1/models?output_modalities=speech", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("catalog status = %d: %s", res.StatusCode, raw)
+	}
+	var fish map[string]any
+	for _, item := range decodeMap(t, raw)["data"].([]any) {
+		entry := item.(map[string]any)
+		if entry["id"] == "fish-audio/s3-pro:free" {
+			fish = entry
+			break
+		}
+	}
+	if fish == nil {
+		t.Fatalf("fish model missing from speech catalog: %s", raw)
+	}
+	architecture := fish["architecture"].(map[string]any)
+	pricing := fish["pricing"].(map[string]any)
+	if pricing["prompt"] != "0" || pricing["completion"] != "0" || !slices.Equal(anyStrings(architecture["output_modalities"]), []string{"speech"}) {
+		t.Fatalf("fish catalog metadata = %v", fish)
+	}
+}
+
+func TestOpenRouterSpeechDefaultVoice(t *testing.T) {
+	server := newServer(t, nil)
+
+	res, data := server.post(t, "/api/v1/audio/speech", map[string]any{
+		"model": "fish-audio/s3-pro:free", "input": "hello",
+	}, nil)
+	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "audio/pcm") || len(data) == 0 {
+		t.Fatalf("default voice status/type/len = %d/%q/%d body=%s", res.StatusCode, res.Header.Get("Content-Type"), len(data), data)
+	}
+
+	res, data = server.post(t, "/api/v1/audio/speech", map[string]any{
+		"model": "fish-audio/s3-pro:free", "input": "hello", "voice": "alloy",
+	}, nil)
+	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "audio/pcm") || len(data) == 0 {
+		t.Fatalf("explicit voice status/type/len = %d/%q/%d body=%s", res.StatusCode, res.Header.Get("Content-Type"), len(data), data)
+	}
+
+	res, raw := server.post(t, "/api/v1/audio/speech", map[string]any{
+		"model": "fake-tts", "input": "hello",
+	}, nil)
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), "voice is required.") {
+		t.Fatalf("fake-tts missing voice status/body = %d/%s", res.StatusCode, raw)
+	}
+
+	res, data = server.post(t, "/v1/audio/speech", map[string]any{
+		"model": "fish-audio/s3-pro:free", "input": "hello",
+	}, nil)
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "audio/mpeg" || len(data) == 0 {
+		t.Fatalf("OpenAI default voice status/type/len = %d/%q/%d body=%s", res.StatusCode, res.Header.Get("Content-Type"), len(data), data)
 	}
 }
 
