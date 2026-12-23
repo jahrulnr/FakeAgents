@@ -620,3 +620,35 @@ func TestModalityServedTreatsJobRoutesAsBaseModalitySurfaces(t *testing.T) {
 		t.Fatal("images model unexpectedly serves videos")
 	}
 }
+
+// kind_overrides keys may carry a * pattern for a server whose name changes
+// per session: an exact key wins over a pattern, and among patterns the
+// first in sorted key order does.
+func TestACPKIndOverridePatterns(t *testing.T) {
+	acp := config.ACP{KindOverrides: map[string]string{
+		"browser_*__browser_navigate": "fetch",
+		"browser_a*__browser_click":   "other",
+		"srv_*__tool":                 "read",
+		"srv_b*__tool":                "edit",
+		"exact__tool":                 "think",
+		"browser_ab12__navigate":      "search",
+	}}
+	for name, want := range map[string]string{
+		// An exact key wins over a matching pattern.
+		"browser_ab12__navigate": "search",
+		// Among patterns the first in sorted key order wins:
+		// "browser_*__browser_navigate" sorts before "browser_a*__browser_click".
+		"browser_ax__browser_navigate": "fetch",
+		"browser_ax__browser_click":    "other",
+		// "srv_*__tool" sorts before "srv_b*__tool".
+		"srv_b1__tool": "read",
+		"srv_c1__tool": "read",
+		"exact__tool":  "think",
+		// No key or pattern matches.
+		"other__tool": "",
+	} {
+		if got := acp.KindOverride(name); got != want {
+			t.Fatalf("KindOverride(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

@@ -783,11 +783,11 @@ Accepted variants, matching the ACP `McpServer` union:
 
 Each connection completes the MCP handshake (`initialize` + `notifications/initialized`), follows `tools/list` pagination, and answers server-to-client requests: `roots/list` returns the session `cwd` plus the additional directories, `ping` is acknowledged, and sampling/elicitation are refused with `-32601`. A `notifications/tools/list_changed` signal makes the agent re-read that catalog before the next turn, so a tool that appeared mid-session becomes callable.
 
-Tools are exposed to the scenario engine and to `tool_index`/`tool_plan` as `<server>__<tool>`, with names sanitized to `[A-Za-z0-9._-]` and de-duplicated by a numeric suffix. The built-in catalog (`read_file`, `write_file`, `run_command`) stays first, so its indices never move; MCP tools follow in server declaration order, each server's catalog sorted by tool name. `providers.acp.mcp.max_tools` caps how many MCP tools one session exposes (default `64`).
+Tools are exposed to the scenario engine and to `tool_index`/`tool_plan` as `<server>__<tool>`, with names sanitized to `[A-Za-z0-9._-]` and de-duplicated by a numeric suffix. The built-in catalog (`read_file`, `write_file`, `run_command`) stays first, so its indices never move; MCP tools follow in server declaration order, each server's catalog sorted by tool name. `providers.acp.mcp.max_tools` caps how many MCP tools one session exposes (default `64`). A scripted name may carry a `*` pattern — `path.Match` syntax — when the client renames servers per session; it must match exactly one exposed tool or the call fails.
 
 A tool call on an MCP tool:
 
-1. Emits `tool_call` with `name` = the exposed name, `title` = `<server>/<tool>`, and `kind` = `read` when the server set `annotations.readOnlyHint`, otherwise `other` (so the `mutating` permission policy asks first).
+1. Emits `tool_call` with `name` = `mcp__` + the exposed name (the form harnesses give their own tools; `session/request_permission` reports the same name), `title` = `<server>/<tool>`, and `kind` = `read` when the server set `annotations.readOnlyHint`, otherwise `other` (so the `mutating` permission policy asks first).
 2. Sends a real `tools/call` to the server with the arguments the scenario produced, inside `providers.acp.mcp.call_timeout` and the turn's context; cancelling the turn sends `notifications/cancelled`.
 3. Reports the result as `tool_call_update`: text/image/audio/resource blocks become ACP `content` blocks, `rawOutput` carries `{text, server, tool, isError, structured}`, and `isError: true` ends the call as `failed`.
 

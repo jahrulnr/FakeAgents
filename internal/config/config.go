@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -548,9 +549,26 @@ func (m MCPServer) Transport() string {
 }
 
 // KindOverride returns the ACP ToolKind configured for one exposed tool
-// name (server__tool), or "" to use the derived kind.
+// name (server__tool), or "" to use the derived kind. A key may use * to
+// match a server whose name changes per session; an exact key wins, and
+// among patterns the first in sorted key order does.
 func (a ACP) KindOverride(name string) string {
-	return strings.ToLower(strings.TrimSpace(a.KindOverrides[name]))
+	if kind, ok := a.KindOverrides[name]; ok {
+		return strings.ToLower(strings.TrimSpace(kind))
+	}
+	var patterns []string
+	for key := range a.KindOverrides {
+		if strings.Contains(key, "*") {
+			patterns = append(patterns, key)
+		}
+	}
+	slices.Sort(patterns)
+	for _, key := range patterns {
+		if ok, _ := path.Match(key, name); ok {
+			return strings.ToLower(strings.TrimSpace(a.KindOverrides[key]))
+		}
+	}
+	return ""
 }
 
 // PermissionMode reports the effective permission policy (default mutating).

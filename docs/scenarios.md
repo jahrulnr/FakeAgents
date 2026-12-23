@@ -396,7 +396,7 @@ Text, tool calls, errors, and raw bodies are never inherited — each step decid
 {"tool_calls": [{"tool_index": 0, "arguments": {"city": "Jakarta"}}]}
 ```
 
-- `name` wins when both `name` and `tool_index` are present.
+- `name` wins when both `name` and `tool_index` are present. For an MCP tool, `name` is the exposed name, `<server>__<tool>`. It may use `*` when the client renames servers per session, for example `browser_*__browser_navigate`; the pattern must match exactly one tool.
 - An out-of-range index resolves to `fakeagents_missing_tool_<index>` when no name is supplied, which is useful for testing clients that handle an unknown tool gracefully.
 - `arguments` is a static object; `arguments_json` is a template and may be malformed on purpose. OpenAI Chat preserves malformed arguments as a string. Anthropic Messages requires an object, so malformed input falls back to `{}` there.
 

@@ -26,6 +26,26 @@ const (
 // The returned text is stored in session history as the tool result the next
 // engine iteration sees.
 func (a *Agent) execToolCall(ctx context.Context, emit *emitter, call engine.ToolCall) (string, toolOutcome) {
+	// A scripted name may carry a * pattern: a client can rename an MCP
+	// server every session, so the pattern resolves against the exposed
+	// names this session actually offers. Exactly one match wins; zero or
+	// several fail the call before any simulated path runs.
+	if strings.Contains(call.Name, "*") {
+		resolved, err := emit.sess.matchToolName(call.Name)
+		if err != nil {
+			emit.update(map[string]any{
+				"sessionUpdate": updateToolCall,
+				"toolCallId":    call.ID,
+				"title":         toolTitle(call.Name, nil),
+				"name":          call.Name,
+				"kind":          "other",
+				"status":        toolPending,
+				"rawInput":      call.Arguments,
+			})
+			return a.finishTool(emit, call, err.Error(), true)
+		}
+		call.Name = resolved
+	}
 	arguments, argsErr := decodeArguments(call.Arguments)
 	rawInput := any(arguments)
 	if argsErr != nil {
@@ -37,12 +57,16 @@ func (a *Agent) execToolCall(ctx context.Context, emit *emitter, call engine.Too
 	tool, isMCP := emit.sess.mcpTool(call.Name)
 	kind := toolKind(call.Name)
 	title := toolTitle(call.Name, arguments)
+	// The name the client sees for an MCP call is mcp__<server>__<tool>,
+	// the form harnesses give their own tools; built-ins keep theirs.
+	name := call.Name
 	if isMCP {
 		kind = "other"
 		if tool.readOnly {
 			kind = "read"
 		}
 		title = tool.title()
+		name = "mcp__" + tool.exposed
 	}
 	if override := a.cfg.Providers.ACP.KindOverride(call.Name); override != "" {
 		kind = override
@@ -52,7 +76,7 @@ func (a *Agent) execToolCall(ctx context.Context, emit *emitter, call engine.Too
 		"sessionUpdate": updateToolCall,
 		"toolCallId":    call.ID,
 		"title":         title,
-		"name":          call.Name,
+		"name":          name,
 		"kind":          kind,
 		"status":        toolPending,
 		"rawInput":      rawInput,
@@ -68,7 +92,7 @@ func (a *Agent) execToolCall(ctx context.Context, emit *emitter, call engine.Too
 		return a.finishTool(emit, call, "user rejected the tool call (always)", true)
 	}
 	if a.needsPermission(emit.sess, kind) && !sessAllows(emit.sess, kind) {
-		rejection, cancelled := a.requestPermission(ctx, emit, call, kind, rawInput)
+		rejection, cancelled := a.requestPermission(ctx, emit, call, kind, rawInput, name)
 		if cancelled {
 			return "", toolCancelled
 		}
@@ -159,8 +183,10 @@ func sessAllows(sess *acpSession, kind string) bool {
 
 // requestPermission asks the client for authorization. It returns a
 // rejection reason, or cancelled=true when the turn was cancelled; empty
-// rejection means proceed.
-func (a *Agent) requestPermission(ctx context.Context, emit *emitter, call engine.ToolCall, kind string, rawInput any) (string, bool) {
+// rejection means proceed. name is the toolCall name the client sees —
+// mcp__<server>__<tool> for an MCP tool — while the option texts keep the
+// exposed call.Name.
+func (a *Agent) requestPermission(ctx context.Context, emit *emitter, call engine.ToolCall, kind string, rawInput any, name string) (string, bool) {
 	options := []permissionOption{
 		{OptionID: "allow-once", Name: "Allow once", Kind: "allow_once"},
 		{OptionID: "allow-always", Name: "Always allow " + call.Name, Kind: "allow_always"},
@@ -172,7 +198,7 @@ func (a *Agent) requestPermission(ctx context.Context, emit *emitter, call engin
 		"toolCall": map[string]any{
 			"toolCallId": call.ID,
 			"title":      toolTitle(call.Name, nil),
-			"name":       call.Name,
+			"name":       name,
 			"kind":       kind,
 			"status":     toolPending,
 			"rawInput":   rawInput,

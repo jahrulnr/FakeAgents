@@ -166,7 +166,7 @@ func TestMCPToolsAreExposedAndCalled(t *testing.T) {
 		t.Fatalf("tool calls = %v", calls)
 	}
 	for id, call := range calls {
-		if call["name"] != "docs__echo" {
+		if call["name"] != "mcp__docs__echo" {
 			t.Fatalf("tool name = %v", call["name"])
 		}
 		if call["title"] != "docs/echo" {
@@ -341,7 +341,7 @@ func TestMCPConfiguredServerIsUsed(t *testing.T) {
 		t.Fatalf("tool calls = %v", calls)
 	}
 	for _, call := range calls {
-		if call["name"] != "env-docs__echo" {
+		if call["name"] != "mcp__env-docs__echo" {
 			t.Fatalf("called %v", call["name"])
 		}
 	}
@@ -461,5 +461,162 @@ func waitForFile(t *testing.T, path, failure string) {
 			t.Fatal(failure)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// permissionNameRecorder captures the toolCall.name of every
+// session/request_permission the agent sends and allows each call once.
+type permissionNameRecorder struct {
+	mu    sync.Mutex
+	names []string
+}
+
+func (r *permissionNameRecorder) install(h *harness) {
+	h.client.onInvoke = func(c *client, msg *rpc) {
+		if msg.Method != "session/request_permission" {
+			return
+		}
+		var params struct {
+			ToolCall struct {
+				Name string `json:"name"`
+			} `json:"toolCall"`
+		}
+		_ = json.Unmarshal(msg.Params, &params)
+		r.mu.Lock()
+		r.names = append(r.names, params.ToolCall.Name)
+		r.mu.Unlock()
+		c.respond(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": "allow-once"}})
+	}
+}
+
+func (r *permissionNameRecorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.names...)
+}
+
+// An MCP tool call reports mcp__<server>__<tool> — the name a harness gives
+// its own tools — in both the tool_call update and the permission request;
+// a built-in tool keeps its plain name in both.
+func TestMCPToolCallReportsNamespacedName(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Providers.ACP.Permission = "always"
+		c.Scenarios = append(c.Scenarios,
+			agenticScenario("mcp-call", "docs__echo"),
+			agenticScenario("builtin-call", "write_file"),
+		)
+	})
+	h.initialize(t, map[string]any{})
+	permissions := &permissionNameRecorder{}
+	permissions.install(h)
+	sid, _ := h.newSessionMCP(t, []any{stdioServer("docs", "", "")})
+
+	res, notes := h.prompt(t, sid, "echo", map[string]any{"fakeagents": map[string]any{"scenario": "mcp-call"}})
+	if res.Error != nil {
+		t.Fatalf("prompt error: %+v", res.Error)
+	}
+	calls, _ := toolUpdates(notes)
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %v", calls)
+	}
+	for _, call := range calls {
+		if call["name"] != "mcp__docs__echo" {
+			t.Fatalf("MCP tool_call name = %v, want mcp__docs__echo", call["name"])
+		}
+	}
+	if names := permissions.snapshot(); len(names) != 1 || names[0] != "mcp__docs__echo" {
+		t.Fatalf("permission names = %v, want [mcp__docs__echo]", names)
+	}
+
+	res, notes = h.prompt(t, sid, "write", map[string]any{"fakeagents": map[string]any{"scenario": "builtin-call"}})
+	if res.Error != nil {
+		t.Fatalf("prompt error: %+v", res.Error)
+	}
+	calls, _ = toolUpdates(notes)
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %v", calls)
+	}
+	for _, call := range calls {
+		if call["name"] != "write_file" {
+			t.Fatalf("built-in tool_call name = %v, want write_file", call["name"])
+		}
+	}
+	if names := permissions.snapshot(); len(names) != 2 || names[1] != "write_file" {
+		t.Fatalf("permission names = %v, want [mcp__docs__echo write_file]", names)
+	}
+}
+
+// A scripted tool_calls name may carry a * pattern because a client can
+// rename an MCP server every session: exactly one exposed-name match
+// resolves to that tool; zero or several fail the call with the match
+// count and never reach the simulated path.
+func TestMCPToolNamePattern(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Providers.ACP.Permission = "never"
+		c.Scenarios = append(c.Scenarios,
+			agenticScenario("mcp-one", "docs__ech*"),
+			agenticScenario("mcp-none", "zzz__*"),
+			agenticScenario("mcp-many", "docs__*"),
+		)
+	})
+	h.initialize(t, map[string]any{})
+	sid, _ := h.newSessionMCP(t, []any{stdioServer("docs", "", "")})
+
+	prompt := func(scenario string) (map[string]map[string]any, map[string][]map[string]any) {
+		res, notes := h.prompt(t, sid, scenario, map[string]any{"fakeagents": map[string]any{"scenario": scenario}})
+		if res.Error != nil {
+			t.Fatalf("prompt %s: %+v", scenario, res.Error)
+		}
+		calls, updates := toolUpdates(notes)
+		if len(calls) != 1 {
+			t.Fatalf("%s tool calls = %v", scenario, calls)
+		}
+		return calls, updates
+	}
+
+	calls, updates := prompt("mcp-one")
+	for id, call := range calls {
+		if call["name"] != "mcp__docs__echo" {
+			t.Fatalf("resolved tool_call name = %v, want mcp__docs__echo", call["name"])
+		}
+		statuses := updates[id]
+		if len(statuses) == 0 || statuses[len(statuses)-1]["status"] != "completed" {
+			t.Fatalf("resolved call statuses = %v", statuses)
+		}
+		rawOutput, _ := statuses[len(statuses)-1]["rawOutput"].(map[string]any)
+		if rawOutput["server"] != "docs" || rawOutput["tool"] != "echo" {
+			t.Fatalf("the resolved call did not reach the MCP server: %v", rawOutput)
+		}
+	}
+
+	calls, updates = prompt("mcp-none")
+	for id, call := range calls {
+		statuses := updates[id]
+		last := statuses[len(statuses)-1]
+		if last["status"] != "failed" {
+			t.Fatalf("zero-match call status = %v", last["status"])
+		}
+		content, _ := last["content"].([]any)
+		if len(content) == 0 {
+			t.Fatalf("zero-match call has no content: %v", last)
+		}
+		entry, _ := content[0].(map[string]any)
+		block, _ := entry["content"].(map[string]any)
+		if got := fmt.Sprint(block["text"]); got != `tool pattern "zzz__*" matches 0 MCP tools` {
+			t.Fatalf("zero-match failure = %q", got)
+		}
+		_ = call
+	}
+
+	calls, updates = prompt("mcp-many")
+	for id := range calls {
+		statuses := updates[id]
+		last := statuses[len(statuses)-1]
+		content, _ := last["content"].([]any)
+		entry, _ := content[0].(map[string]any)
+		block, _ := entry["content"].(map[string]any)
+		if got := fmt.Sprint(block["text"]); got != `tool pattern "docs__*" matches 6 MCP tools` {
+			t.Fatalf("many-match failure = %q", got)
+		}
 	}
 }

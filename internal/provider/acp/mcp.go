@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -432,6 +433,39 @@ func (s *acpSession) mcpTool(name string) (*mcpTool, bool) {
 		return nil, false
 	}
 	return s.mcp.tool(name)
+}
+
+// matchToolName resolves a scripted * pattern against the session's exposed
+// MCP tool names; a session without MCP servers matches nothing.
+func (s *acpSession) matchToolName(pattern string) (string, error) {
+	if s.mcp == nil {
+		return "", fmt.Errorf("tool pattern %q matches 0 MCP tools", pattern)
+	}
+	return s.mcp.matchToolName(pattern)
+}
+
+// matchToolName resolves a * pattern against the exposed names this session
+// offers. Exactly one match returns that name; zero or several is an error,
+// so an ambiguous pattern never picks a winner.
+func (m *mcpSession) matchToolName(pattern string) (string, error) {
+	m.mu.Lock()
+	names := make([]string, 0, len(m.tools))
+	for _, tool := range m.tools {
+		names = append(names, tool.exposed)
+	}
+	m.mu.Unlock()
+	match := ""
+	count := 0
+	for _, name := range names {
+		if ok, err := path.Match(pattern, name); err == nil && ok {
+			match = name
+			count++
+		}
+	}
+	if count != 1 {
+		return "", fmt.Errorf("tool pattern %q matches %d MCP tools", pattern, count)
+	}
+	return match, nil
 }
 
 // sessionTools is the tool list handed to the engine for one iteration.
