@@ -509,6 +509,7 @@ type ACP struct {
 	UseClientTools *bool             `json:"use_client_tools,omitempty" yaml:"use_client_tools,omitempty"`
 	MaxTurns       int               `json:"max_turns,omitempty" yaml:"max_turns,omitempty"`
 	CancelDelay    duration.Duration `json:"cancel_delay,omitempty" yaml:"cancel_delay,omitempty"`
+	KindOverrides  map[string]string `json:"kind_overrides,omitempty" yaml:"kind_overrides,omitempty"`
 	MCP            ACPMCP            `json:"mcp" yaml:"mcp"`
 }
 
@@ -544,6 +545,12 @@ func (m MCPServer) Transport() string {
 		return "stdio"
 	}
 	return kind
+}
+
+// KindOverride returns the ACP ToolKind configured for one exposed tool
+// name (server__tool), or "" to use the derived kind.
+func (a ACP) KindOverride(name string) string {
+	return strings.ToLower(strings.TrimSpace(a.KindOverrides[name]))
 }
 
 // PermissionMode reports the effective permission policy (default mutating).
@@ -1245,6 +1252,13 @@ func (c *Config) Validate() error {
 	}
 	if c.Providers.ACP.MaxTurns < 0 {
 		add("providers.acp.max_turns must be >= 0")
+	}
+	for name, kind := range c.Providers.ACP.KindOverrides {
+		switch kind {
+		case "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other":
+		default:
+			add("providers.acp.kind_overrides[%s] must be a valid tool kind", name)
+		}
 	}
 	if c.Providers.ACP.CancelDelay.D() < 0 {
 		add("providers.acp.cancel_delay must be >= 0")

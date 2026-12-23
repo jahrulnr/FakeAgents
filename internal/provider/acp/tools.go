@@ -44,6 +44,9 @@ func (a *Agent) execToolCall(ctx context.Context, emit *emitter, call engine.Too
 		}
 		title = tool.title()
 	}
+	if override := a.cfg.Providers.ACP.KindOverride(call.Name); override != "" {
+		kind = override
+	}
 
 	emit.update(map[string]any{
 		"sessionUpdate": updateToolCall,
