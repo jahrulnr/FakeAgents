@@ -16,6 +16,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/httpx"
 	"github.com/jahrulnr/fakeagents/internal/job"
 	"github.com/jahrulnr/fakeagents/internal/provider/shared"
+	"github.com/jahrulnr/fakeagents/internal/scenario"
 )
 
 const metaDialect, metaBody, metaInvalid = "dialect", "body", "invalid"
@@ -107,7 +108,7 @@ func (h *Handler) dialectImage(w http.ResponseWriter, r *http.Request, provider 
 		return
 	}
 	order.Body = body
-	order.Prompt, _ = body["prompt"].(string)
+	order.Prompt = dialectPrompt(route, body)
 	if model, _ := body["model"].(string); model != "" {
 		order.Model = model
 	}
@@ -135,6 +136,10 @@ func (h *Handler) dialectImage(w http.ResponseWriter, r *http.Request, provider 
 		result.Base64 = base64.StdEncoding.EncodeToString(content)
 	} else {
 		id := "img-" + result.ID
+		if route.NewID != nil {
+			id = route.NewID(result.ID)
+		}
+		result.FileID = id
 		_, _, _, expiresIn := openRouterJobLifecycle(plan)
 		if expiresIn == 0 {
 			expiresIn = route.AssetTTL
@@ -151,6 +156,14 @@ func (h *Handler) dialectImage(w http.ResponseWriter, r *http.Request, provider 
 	h.dialectReply(w, r, route.ImageReply(order, result))
 }
 
+func dialectPrompt(route *dialect.Route, body map[string]any) string {
+	if route.Prompt != nil {
+		return route.Prompt(body)
+	}
+	prompt, _ := body["prompt"].(string)
+	return prompt
+}
+
 func (h *Handler) dialectImageBytes(order dialect.ImageOrder) ([]byte, error) {
 	if order.Format == "webp" {
 		return solidWebP(order.Prompt, order.Width, order.Height), nil
@@ -160,6 +173,10 @@ func (h *Handler) dialectImageBytes(order dialect.ImageOrder) ([]byte, error) {
 
 func (h *Handler) dialectVideoSubmit(w http.ResponseWriter, r *http.Request, provider *dialect.Dialect, route *dialect.Route) {
 	body, problem, apiErr := h.dialectBody(w, r, route)
+	var order dialect.ImageOrder
+	if apiErr == nil && problem == nil && route.Image != nil {
+		order, problem = route.Image(body)
+	}
 	queued := problem != nil && route.InvalidAsJob && problem.Code != dialect.CodeType && problem.Code != dialect.CodeUnknown
 	if problem != nil && !queued {
 		apiErr = provider.Reject(problem)
@@ -171,15 +188,27 @@ func (h *Handler) dialectVideoSubmit(w http.ResponseWriter, r *http.Request, pro
 	model, _ := body["model"].(string)
 	if model == "" {
 		model = "fake-video"
+		if route.Image != nil {
+			model = "fake-image"
+		}
 	}
-	prompt, _ := body["prompt"].(string)
+	prompt := dialectPrompt(route, body)
 	plan := h.openRouterPlan(w, r, route.Endpoint, model, prompt, body)
 	if plan == nil || h.clock.Sleep(r.Context(), plan.Latency.Total) != nil {
 		return
 	}
-	content, err := h.videoFixture(prompt)
+	kind, mediaType, extension := job.KindVideo, "video/mp4", "mp4"
+	var content []byte
+	var err error
+	if route.Image != nil {
+		order.Prompt = prompt
+		kind, mediaType, extension = job.KindImage, "image/"+order.Format, order.Format
+		content, err = h.dialectImageBytes(order)
+	} else {
+		content, err = h.videoFixture(prompt)
+	}
 	if err != nil {
-		h.fixtureError(w, r, err.Error())
+		h.fixtureError(w, r, "Unable to read media fixture.")
 		return
 	}
 	states, failure, progress, expiresIn := openRouterJobLifecycle(plan)
@@ -194,8 +223,9 @@ func (h *Handler) dialectVideoSubmit(w http.ResponseWriter, r *http.Request, pro
 		id = route.NewID(id)
 	}
 	entry := h.jobs.Create(id, job.Spec{
-		Kind: job.KindVideo, Model: plan.Model, States: states, Error: failure, Progress: progress,
-		URLs: []string{h.dialectAssetURL(r, provider, id, "mp4")}, Content: content, ContentType: "video/mp4", ExpiresIn: expiresIn,
+		Kind: kind, Model: plan.Model, States: states, Error: failure, Progress: progress,
+		URLs:    []string{h.dialectAssetURL(r, provider, id, extension), h.dialectAssetURL(r, provider, id, "png")},
+		Content: content, ContentType: mediaType, ExpiresIn: expiresIn,
 		Meta: map[string]any{metaDialect: provider.Name, metaBody: body, metaInvalid: queued},
 	})
 	h.dialectReply(w, r, route.Accepted(h.dialectJob(entry)))
@@ -217,7 +247,9 @@ func (h *Handler) dialectVideo(w http.ResponseWriter, r *http.Request, provider 
 	}
 	id := route.JobID(r, body)
 	entry, exists := h.jobs.Get(id)
-	if !exists || entry.Kind != string(job.KindVideo) || entry.Meta[metaDialect] != provider.Name {
+	// Images returned by URL are stored too, but are not jobs a client can poll.
+	stored := entry.Meta[metaBody] == nil && route.Endpoint != scenario.EndpointImagesContent
+	if !exists || stored || entry.Meta[metaDialect] != provider.Name {
 		if route.Missing != nil {
 			h.fail(w, r, h.options(r), route.Missing.Clone())
 			return
@@ -227,7 +259,7 @@ func (h *Handler) dialectVideo(w http.ResponseWriter, r *http.Request, provider 
 	}
 	switch route.Kind {
 	case dialect.KindVideoContent:
-		h.openRouterJobContent(w, r, route.Endpoint, entry, "Video has expired.", "Video is not ready yet.")
+		h.openRouterJobContent(w, r, route.Endpoint, entry, "Media has expired.", "Media is not ready yet.")
 		return
 	case dialect.KindVideoComplete:
 		h.jobs.Expire(id)
@@ -244,7 +276,7 @@ func (h *Handler) dialectJob(entry job.Entry) dialect.Job {
 	invalid, _ := entry.Meta[metaInvalid].(bool)
 	return dialect.Job{
 		ID: entry.ID, Model: entry.Model, Status: entry.Status, Progress: entry.Progress, Error: entry.Error, Invalid: invalid,
-		URL: entry.URLs[0], Created: entry.CreatedAt, Elapsed: max(0, h.clock.Now().Sub(entry.CreatedAt).Truncate(time.Millisecond)),
+		Image: entry.Kind == string(job.KindImage), URL: entry.URLs[0], CoverURL: entry.URLs[1], Created: entry.CreatedAt, Elapsed: max(0, h.clock.Now().Sub(entry.CreatedAt).Truncate(time.Millisecond)),
 		Content: entry.Content, Body: body,
 	}
 }
@@ -252,11 +284,19 @@ func (h *Handler) dialectJob(entry job.Entry) dialect.Job {
 // DialectAsset serves a generated file. Provider storage URLs carry their own
 // signature, so this route needs no key.
 func (h *Handler) DialectAsset(w http.ResponseWriter, r *http.Request) {
-	id, _, _ := strings.Cut(r.PathValue("file"), ".")
+	id, extension, _ := strings.Cut(r.PathValue("file"), ".")
 	entry, exists := h.jobs.Get(id)
 	if !exists || entry.Meta[metaDialect] != dialect.NameFromPath(r.URL.Path) {
 		openRouterJobNotFound(w, r, h, "Media")
 		return
+	}
+	if extension == "png" && entry.Kind == string(job.KindVideo) {
+		cover, err := h.encodeGeneratedImage(id, 320, 180, "opaque", "png", -1)
+		if err != nil {
+			h.fixtureError(w, r, "Unable to read image fixture.")
+			return
+		}
+		entry.Content, entry.ContentType = cover, "image/png"
 	}
 	h.openRouterJobContent(w, r, "", entry, "Media has expired.", "Media is not ready yet.")
 }

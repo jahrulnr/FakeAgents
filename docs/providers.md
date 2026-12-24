@@ -2,7 +2,7 @@
 
 FakeAgents implements the wire formats, not the models. This page describes exactly what each surface accepts and returns so adapter code can be written against realistic fixtures.
 
-For how other gateways reshape model lists, images, and video, see [provider dialects](dialects.md).
+For how other gateways and model labs reshape model lists, images, and video, see [provider dialects](dialects.md).
 
 ## Model discovery
 

@@ -865,7 +865,13 @@
               "pollinations",
               "requesty",
               "electronhub",
-              "aihubmix"
+              "aihubmix",
+              "mistral",
+              "deepseek",
+              "zai",
+              "meta",
+              "minimax",
+              "moonshot"
             ]
           }
         },

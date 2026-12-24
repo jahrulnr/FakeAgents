@@ -1,4 +1,4 @@
-// Package dialect describes how third-party gateways reshape the OpenAI-style
+// Package dialect describes how third-party providers reshape the OpenAI-style
 // surface for media: where the model list lives, what the image and video
 // request bodies look like, and how results and errors come back.
 //
@@ -91,7 +91,10 @@ type Route struct {
 	// InvalidAsJob accepts an invalid value and reports it as a failed job, for
 	// providers that validate after queueing.
 	InvalidAsJob bool
-	// Image turns a validated body into an image order.
+	// Prompt finds the prompt when it is not the body's prompt field.
+	Prompt func(body map[string]any) string
+	// Image turns a validated body into an image order. On a KindVideoSubmit
+	// route it makes the job produce an image.
 	Image func(body map[string]any) (ImageOrder, *Problem)
 	// ImageReply renders a finished image order.
 	ImageReply func(order ImageOrder, result ImageResult) Reply
@@ -106,7 +109,7 @@ type Route struct {
 	// AssetTTL is the documented lifetime of result URLs. Zero uses
 	// jobs.expires_after.
 	AssetTTL time.Duration
-	// NewID builds the provider's job id from random characters.
+	// NewID builds the provider's job or file id from random characters.
 	NewID func(random string) string
 }
 
@@ -148,10 +151,12 @@ type ImageResult struct {
 	Created time.Time
 	Bytes   []byte
 	Base64  string
-	URLs    []string
+	// FileID names the stored file when the order is delivered by URL.
+	FileID string
+	URLs   []string
 }
 
-// Job is a provider-neutral view of an asynchronous video job. Status uses the
+// Job is a provider-neutral view of an asynchronous video or image job. Status uses the
 // internal/job vocabulary.
 type Job struct {
 	ID       string
@@ -161,11 +166,15 @@ type Job struct {
 	Error    string
 	// Invalid marks a job that failed validation after it was accepted.
 	Invalid bool
-	URL     string
-	Created time.Time
-	Elapsed time.Duration
-	Content []byte
-	Body    map[string]any
+	// Image marks an asynchronous image instead of a video.
+	Image bool
+	URL   string
+	// CoverURL is a still for a video job.
+	CoverURL string
+	Created  time.Time
+	Elapsed  time.Duration
+	Content  []byte
+	Body     map[string]any
 }
 
 // Reply is a rendered response. Raw wins over Body.
@@ -194,6 +203,7 @@ func All() []*Dialect { return registry }
 var registry = []*Dialect{
 	venice, xai, deepinfra, nanogpt, siliconflow, byteplus, aimlapi, ppq,
 	vercel, kilo, pollinations, requesty, electronhub, aihubmix,
+	mistral, deepseek, zai, meta, minimax, moonshot,
 }
 
 // Lookup finds a dialect by name.
@@ -294,6 +304,9 @@ func (d *Dialect) Reject(problem *Problem) *apierr.Error {
 // uses the OpenAI envelope. It adjusts err.Status where the provider's status
 // differs from the OpenAI preset.
 func (d *Dialect) ErrorBody(at ErrorAt, err *apierr.Error) any {
+	if strings.HasPrefix(at.Path, AssetPath) {
+		return nil // storage, not the provider's API
+	}
 	if d.BillingStatus != 0 && err.Code == "insufficient_quota" {
 		err.Status = d.BillingStatus
 	}

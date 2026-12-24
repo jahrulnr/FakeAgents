@@ -22,7 +22,7 @@ flowchart LR
 - **Agentic multi-turn scripts.** `respond.steps` drives tool call → tool result → final answer loops, including undeclared tools and malformed arguments.
 - **Steering, queues, and concurrent rooms.** Stateful sequences, independent sessions, slow streams, and an active-request endpoint let you test race conditions across two rooms and queued user messages.
 - **Templates.** Customize chat style per scenario with Go templates. No more monotonous canned answers.
-- **Media dialects.** The model lists of 13 gateways and the image and video formats of eight, including the rejections. See [provider dialects](docs/dialects.md).
+- **Media dialects.** The model lists of 18 providers and the image and video formats of 12, from gateways such as Venice to labs such as Mistral, Z.ai, Meta (Muse), and MiniMax, including the rejections. See [provider dialects](docs/dialects.md).
 - **Provider quirks.** Required custom headers (for example `x-opencode-session`), Anthropic signatures, OpenAI encrypted reasoning, prompt-cache accounting.
 - **Designed for maintenance.** Explicit dependency injection, small interfaces, no globals, no framework lock-in.
 
@@ -207,7 +207,7 @@ print(message.content[0].text)
 | OpenRouter Decisions / System One (alpha) | `POST` | `/api/alpha/decisions`, `/api/v1/systemone` | — |
 | OpenRouter Extractions (alpha) | `POST` | `/api/alpha/extractions` | — |
 | Models.dev registry for OpenCode | `GET` | `/api.json` | — |
-| [Provider dialects](docs/dialects.md) for media: Venice, xAI, DeepInfra, NanoGPT, SiliconFlow, BytePlus, AIMLAPI, PPQ, and six more model lists | `GET`, `POST` | `/dialects/{name}` + the provider's own path | chat only |
+| [Provider dialects](docs/dialects.md) for media: Venice, xAI, DeepInfra, NanoGPT, SiliconFlow, BytePlus, AIMLAPI, PPQ, Mistral, Z.ai, Meta (Muse), and MiniMax, plus DeepSeek, Kimi, and six more model lists | `GET`, `POST` | `/dialects/{name}` + the provider's own path | chat only |
 
 `/v1/models` is shared by both providers. FakeAgents dispatches to Anthropic when `x-api-key` or `anthropic-version` is present, otherwise to OpenAI.
 

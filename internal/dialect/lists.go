@@ -1,6 +1,7 @@
 package dialect
 
 import (
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -207,6 +208,72 @@ var aihubmix = &Dialect{
 				}
 			})}, nil
 		}),
+		chatRoute("/v1/chat/completions"),
+	},
+}
+
+// deepseek describes each chat model, including the reasoning efforts it takes.
+// It has no media output.
+var deepseek = &Dialect{
+	Name: "deepseek", Title: "DeepSeek", Hosts: []string{"api.deepseek.com"},
+	BillingStatus: http.StatusPaymentRequired,
+	Sources: []string{
+		"https://api-docs.deepseek.com/api/list-models.md",
+		"https://api-docs.deepseek.com/api/create-chat-completion.md",
+		"https://api-docs.deepseek.com/quick_start/error_codes",
+	},
+	Unverified: []string{"the error body (the docs list statuses only, so it is OpenAI's)"},
+	Routes: []Route{
+		modelsRoute("/models", listOf(func(model config.Model) map[string]any {
+			if kind(model) != "text" {
+				return nil
+			}
+			input := []string{"text"}
+			if model.HasCapability("vision") {
+				input = append(input, "image")
+			}
+			// created is absent from the documented entry.
+			entry := map[string]any{
+				"id": model.ID, "object": "model", "owned_by": model.OwnedBy, "name": displayName(model),
+				"context_window": model.ContextWindow, "max_output_tokens": model.MaxOutputTokens,
+				"input_modalities": input, "output_modalities": []string{"text"},
+				"api_capabilities": map[string]any{"anthropic_messages": map[string]any{
+					"system_prompt_update": "leading-only", "tool_update": "leading-only",
+				}},
+			}
+			if model.HasCapability("reasoning") {
+				entry["effort"] = map[string]any{"supported_levels": []string{"low", "high", "max"}, "default_level": "high"}
+			}
+			return entry
+		})),
+		chatRoute("/chat/completions"),
+	},
+}
+
+// moonshot states capabilities as supports_ flags.
+var moonshot = &Dialect{
+	Name: "moonshot", Title: "Moonshot AI (Kimi)", Hosts: []string{"api.moonshot.ai", "api.moonshot.cn"},
+	Error: func(_ ErrorAt, err *apierr.Error) any {
+		typ := err.Type
+		if err.Status == http.StatusNotFound {
+			typ = "resource_not_found_error"
+		}
+		return map[string]any{"error": map[string]any{"message": err.Message, "type": typ, "code": err.Code}}
+	},
+	Sources:    []string{"https://platform.kimi.ai/docs/api/list-models.md"},
+	Unverified: []string{"error type and code words other than resource_not_found_error"},
+	Routes: []Route{
+		modelsRoute("/v1/models", listOf(func(model config.Model) map[string]any {
+			if kind(model) != "text" {
+				return nil
+			}
+			entry := base(model)
+			entry["context_length"] = model.ContextWindow
+			entry["supports_image_in"] = model.HasCapability("vision")
+			entry["supports_video_in"] = slices.Contains(model.InputModalities, "video")
+			entry["supports_reasoning"] = model.HasCapability("reasoning")
+			return entry
+		})),
 		chatRoute("/v1/chat/completions"),
 	},
 }

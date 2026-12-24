@@ -1,6 +1,6 @@
 # Provider dialects
 
-Chat is close to one contract across providers. Media is not: gateways disagree on where the model list lives, how a model says it makes images, what the size field is called, and how a finished video comes back. A dialect reproduces one provider's version of that, so a client can meet the differences without an account or a bill.
+Chat is close to one contract across providers. Media is not: providers disagree on where the model list lives, how a model says it makes images, what the size field is called, and how a finished video comes back. A dialect reproduces one provider's version of that, so a client can meet the differences without an account or a bill.
 
 Every dialect is on by default under `/dialects/{name}`, followed by the provider's real path. Swap the host, keep the rest:
 
@@ -48,6 +48,12 @@ Models come from the same [`models`](configuration.md#models) catalog as every o
 | `requesty` | `supports_image_generation`; `pricing` is an array | — |
 | `electronhub` | `endpoints`, a list of paths | — |
 | `aihubmix` | `types` in `/api/v1/models`, a comma-separated string; `/v1/models` says nothing | — |
+| `mistral` | `capabilities`, an object of flags with none for image output | `/v1/conversations` with the `image_generation` tool, `/v1/files/{id}/content` |
+| `deepseek` | `/models` without `/v1`; chat models only | — |
+| `zai` | No list | `/images/generations`, `/async/images/generations`, `/videos/generations`, `/async-result/{id}` |
+| `meta` (Muse) | Nowhere | `/images/generations`, `/images/edits` as JSON or multipart, `/videos`, `/videos/{id}`, `/videos/{id}/content` |
+| `minimax` | Nowhere; chat models only | `/v1/image_generation`, `/v1/images/generations`, `/v1/video_generation`, `/v2/video_generation` and their query paths, `/v1/files/retrieve` |
+| `moonshot` (Kimi) | `supports_image_in`, `supports_video_in`, `supports_reasoning`; chat models only | — |
 
 ### Image requests
 
@@ -62,6 +68,11 @@ Models come from the same [`models`](configuration.md#models) catalog as every o
 | `byteplus` | `size`, a tier such as `2K` or pixels | `sequential_image_generation` | `image` on the same route | `data[]`, `url` by default |
 | `aimlapi` | `image_size`, `2K`/`4K` or an object | — | `image_urls` on the same route | `data[]`, `url` by default |
 | `ppq` | `size` as a ratio | `n` or `num_images` 1–4 | `image_url`, or multipart `/images/edits` | `data[]`, `url` by default |
+| `mistral` | — | — | — | A `tool_file` chunk with a `file_id` to download |
+| `zai` | `size`, sides 1024–2048 that divide by 32 | — | — | `data[]`, always `url`; or a task |
+| `meta` | `size` in pixels, 1:4 to 4:1 | `n` 1–10 | `images` in JSON, or uploads, on `/images/edits` | `data[]`, always base64; WebP by default |
+| `minimax` `/v1/image_generation` | `aspect_ratio`, or `width` and `height` | `n` 1–9 | `subject_reference` | `data.image_urls[]` or `data.image_base64[]` |
+| `minimax` `/v1/images/generations` | `size`, or `aspect_ratio` and `area` | `n` 1–10 | — | `data[]`, `url` by default |
 
 ### Video jobs
 
@@ -74,14 +85,26 @@ Models come from the same [`models`](configuration.md#models) catalog as every o
 | `siliconflow` | `POST /video/status` with `requestId` | `InQueue`, `InProgress`, `Succeed`, `Failed` | `results.videos[0].url` |
 | `aimlapi` | `GET /v2/video/generations?generation_id=` | `queued`, `generating`, `completed`, `error` | `video.url` |
 | `ppq` | `GET /videos/{id}`, HTTP 202 until done | `pending`, `processing`, `completed`, `failed` | `data.url` |
+| `zai` | `GET /async-result/{id}`, for images too | `PROCESSING`, `SUCCESS`, `FAIL` | `video_result[0].url`, or `image_result[0].url` |
+| `meta` | `GET /videos/{id}` | `queued`, `in_progress`, `completed`, `failed` | `/content`; there is no URL |
+| `minimax` v1 | `GET /v1/query/video_generation?task_id=` | `Queueing`, `Processing`, `Success`, `Fail` | `file_id`, then `file.download_url` from `/v1/files/retrieve` |
+| `minimax` v2 | `GET /v2/query/video_generation/{task_id}` | `queued`, `running`, `succeeded`, `failed`, `cancelled` | `task.content.url`, or `content.url` with `response_format: flat` |
 
 xAI queues a job whose values are invalid and reports `failed` with `invalid_argument` on the poll; only a field of the wrong JSON type is refused at once.
+
+MiniMax's older routes answer HTTP 200 even when they refuse a request. The reason is in `base_resp.status_code`, where 0 means success:
+
+```bash
+curl -s http://127.0.0.1:11110/dialects/minimax/v1/image_generation \
+  -H 'Content-Type: application/json' -d '{"model":"fake-image","prompt":"x","n":10}'
+# {"base_resp":{"status_code":2013,"status_msg":"n must be between 1 and 9"}}
+```
 
 ## Unlisted request fields
 
 Most providers do not say what they do with a field they do not list, and silence is the harder bug: the request succeeds and the size or count is quietly wrong. FakeAgents follows the documentation and tells you:
 
-- Where the provider documents that unlisted fields are rejected (Venice's image routes and `/video/retrieve`), the request fails.
+- Where the provider documents that unlisted fields are rejected (Venice's image routes and `/video/retrieve`, Meta's image and video requests), the request fails.
 - Elsewhere the field has no effect, and `X-FakeAgents-Ignored-Fields` names it (comma-separated, URL-encoded). The header needs `debug.headers`, on by default.
 
 ```bash
@@ -95,7 +118,7 @@ For CI, make every dialect strict with `providers.dialects.unknown_fields: "reje
 
 ## Errors, polling, and expiry
 
-Scenarios apply as on any other surface. `match.dialects` limits one to some providers; the endpoints are `images`, `videos`, and `chat.completions`. Presets keep their meaning and take the provider's body, and its status where that is documented: `billing` is 402 from Venice, NanoGPT, and PPQ.
+Scenarios apply as on any other surface. `match.dialects` limits one to some providers; the endpoints are `images`, `videos`, and `chat.completions`. Presets keep their meaning and take the provider's body, and its status where that is documented: `billing` is 402 from Venice, NanoGPT, PPQ, Mistral, DeepSeek, Meta, and newer MiniMax routes, and 429 with code `1113` from Z.ai.
 
 ```yaml
 jobs:
@@ -112,7 +135,7 @@ scenarios:
     respond: {job: {states: [completed], expires_in: 5s}}
 ```
 
-Result URLs need no key and expire: after 1 hour for SiliconFlow, 24 hours for NanoGPT, BytePlus, and DeepInfra, and after `jobs.expires_after` for the others. An expired URL returns 410.
+Result URLs need no key and expire: after 1 hour for SiliconFlow and MiniMax v1 videos, 24 hours for NanoGPT, BytePlus, DeepInfra, and MiniMax v1 images, 30 days for Z.ai images and Meta videos, and after `jobs.expires_after` for the others. An expired URL returns 410.
 
 ## Clients that choose a format by hostname
 
@@ -144,7 +167,13 @@ The shapes come from official documentation and public model lists read on 2026-
 | `kilo` | `alias_target`, read from the live list and absent from the docs |
 | `pollinations` | Every entry field except `id`; the array form of `capabilities` comes from a third-party reading |
 | `electronhub` | Endpoint paths of speech, transcription, and embeddings models |
+| `mistral` | A conversation with `model` and the image tool but no agent (the only example uses an agent); `loc` in a 422 |
+| `deepseek` | The error body; the docs list statuses only |
+| `zai` | The code for an unknown task; the nested `error` object follows the error page, while the endpoint schemas are flat |
+| `meta` | Entries of the model list; that every unlisted field is refused (the docs show `seed` and `seconds`); HTTP 415 for multipart on `/videos` |
+| `minimax` | HTTP 200 for a refused `base_resp` request (the docs list the codes under the 200 response); that the list holds chat models only; HTTP 400 for an unknown v2 task |
+| `moonshot` | Error words other than `resource_not_found_error` |
 
-Not simulated: Venice's `download_url` variant and quotes, xAI deferred images and video edits, NanoGPT and DeepInfra image edits, BytePlus streaming, layers, and video, webhooks, and prices. Image content is a solid colour, as elsewhere. WebP output ignores `media.image_file`.
+Not simulated: Venice's `download_url` variant and quotes, xAI deferred images and video edits, NanoGPT and DeepInfra image edits, BytePlus streaming, layers, and video, Mistral agent creation (any `agent_id` counts as an agent with the image tool) and other conversations, Muse Image 1 through Responses, listing Meta or MiniMax jobs, MiniMax H3 image edits, callbacks, webhooks, and prices. Image content is a solid colour, as elsewhere. WebP output ignores `media.image_file`.
 
 fal, Replicate, and WaveSpeed publish a schema per model rather than one dialect, and image generation through chat (Poe, Vercel) is a chat feature; neither is covered. Together is left out because its docs no longer offer serverless image or video models.

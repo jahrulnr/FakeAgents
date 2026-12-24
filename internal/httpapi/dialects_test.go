@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -88,6 +89,11 @@ func TestDialectModelKinds(t *testing.T) {
 		{"siliconflow/v1/models", "data", "id", "object", "model", "model", "model"},
 		{"siliconflow/v1/models?type=image", "data", "id", "object", nil, "model", nil},
 		{"siliconflow/v1/models?sub_type=text-to-video", "data", "id", "object", nil, nil, "model"},
+		{"mistral/v1/models", "data", "id", "capabilities.completion_chat", true, nil, nil},
+		{"deepseek/models", "data", "id", "output_modalities.0", "text", nil, nil},
+		{"meta/v1/models", "data", "id", "object", "model", "model", "model"},
+		{"minimax/v1/models", "data", "id", "object", "model", nil, nil},
+		{"moonshot/v1/models", "data", "id", "supports_image_in", true, nil, nil},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			models := server.dialectList(t, tc.path, tc.wrapper, tc.key)
@@ -170,6 +176,12 @@ func TestDialectImages(t *testing.T) {
 		{"byteplus sequence", "byteplus/api/v3/images/generations", map[string]any{"size": "1280x720", "output_format": "png", "sequential_image_generation": "auto", "sequential_image_generation_options": map[string]any{"max_images": 3}}, "data.0.url", "data", 3, "png", 1280, 720},
 		{"aimlapi", "aimlapi/v1/images/generations", map[string]any{"image_size": map[string]any{"width": 1440, "height": 1600}}, "data.0.url", "data", 1, "png", 1440, 1600},
 		{"ppq", "ppq/v1/images/generations", map[string]any{"size": "16:9", "num_images": 2}, "data.0.url", "data", 2, "png", 1024, 576},
+		{"zai", "zai/api/paas/v4/images/generations", map[string]any{"size": "1568x1056", "quality": "standard"}, "data.0.url", "data", 1, "png", 1568, 1056},
+		{"meta", "meta/v1/images/generations", map[string]any{"size": "1000x600", "n": 2, "output_format": "png"}, "data.0.b64_json", "data", 2, "png", 1000, 600},
+		{"meta edit", "meta/v1/images/edits", map[string]any{"images": []any{map[string]any{"file_id": "file-1"}}, "output_format": "jpeg"}, "data.0.b64_json", "data", 1, "jpeg", 1600, 1600},
+		{"minimax", "minimax/v1/image_generation", map[string]any{"aspect_ratio": "16:9", "n": 3, "width": 512, "height": 512}, "data.image_urls.0", "data.image_urls", 3, "jpeg", 1280, 720},
+		{"minimax pixels", "minimax/v1/image_generation", map[string]any{"width": 512, "height": 768, "response_format": "base64"}, "data.image_base64.0", "data.image_base64", 1, "jpeg", 512, 768},
+		{"minimax h3", "minimax/v1/images/generations", map[string]any{"area": "1K", "aspect_ratio": "2:1", "output_format": "jpg"}, "data.0.url", "data", 1, "jpeg", 1024, 512},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := map[string]any{"model": "fake-image", "prompt": "a small blue square"}
@@ -261,6 +273,24 @@ func TestDialectRejections(t *testing.T) {
 		{"byteplus pixels", "byteplus/api/v3/images/generations", with(map[string]any{"size": "512x512"}), 400, "error.code", "InvalidParameter"},
 		{"aimlapi", "aimlapi/v1/images/generations", with(map[string]any{"image_size": "1024x1024"}), 400, "statusCode", "400"},
 		{"ppq", "ppq/v1/images/generations", with(map[string]any{"n": 5}), 400, "error.code", "invalid_parameter_value"},
+		{"mistral missing", "mistral/v1/conversations", map[string]any{"model": "fake-image"}, 422, "detail.0.loc.1", "inputs"},
+		{"mistral without tool", "mistral/v1/conversations", map[string]any{"inputs": "x"}, 422, "detail.0.loc.1", "tools"},
+		{"zai missing", "zai/api/paas/v4/images/generations", map[string]any{"model": "fake-image"}, 400, "error.code", "1213"},
+		{"zai size", "zai/api/paas/v4/images/generations", with(map[string]any{"size": "1000x1000"}), 400, "error.code", "1214"},
+		{"zai fps", "zai/api/paas/v4/videos/generations", with(map[string]any{"fps": 24}), 400, "error.code", "1214"},
+		{"zai last frame", "zai/api/paas/v4/videos/generations", with(map[string]any{"image_url": []any{"a", "b"}, "quality": "quality"}), 400, "error.code", "1214"},
+		{"zai task", "zai/api/paas/v4/async/images/generations", with(map[string]any{"quality": "standard"}), 400, "error.code", "1214"},
+		{"meta unlisted", "meta/v1/images/generations", with(map[string]any{"seed": 1}), 400, "error.param", "seed"},
+		{"meta url", "meta/v1/images/generations", with(map[string]any{"response_format": "url"}), 400, "error.param", "response_format"},
+		{"meta ratio as size", "meta/v1/images/generations", with(map[string]any{"size": "16x9"}), 400, "error.param", "size"},
+		{"meta edit", "meta/v1/images/edits", with(nil), 400, "error.param", "images"},
+		{"meta seconds", "meta/v1/videos", with(map[string]any{"seconds": "10"}), 400, "error.param", "seconds"},
+		{"meta tag", "meta/v1/videos", map[string]any{"model": "fake-video", "prompt": "move @Image2", "reference_images": []any{map[string]any{"file_id": "a"}}}, 400, "error.param", "prompt"},
+		{"minimax in a 200", "minimax/v1/image_generation", with(map[string]any{"n": 10}), 200, "base_resp.status_code", 2013.0},
+		{"minimax lone width", "minimax/v1/image_generation", with(map[string]any{"width": 512}), 200, "base_resp.status_code", 2013.0},
+		{"minimax h3", "minimax/v1/images/generations", with(map[string]any{"size": "1024x1024", "area": "1K"}), 400, "error.http_code", "400"},
+		{"minimax long 1080P", "minimax/v1/video_generation", with(map[string]any{"duration": 10, "resolution": "1080P"}), 200, "base_resp.status_code", 2013.0},
+		{"minimax adaptive text", "minimax/v2/video_generation", map[string]any{"model": "fake-video", "content": []any{map[string]any{"type": "text", "text": "x"}}, "resolution": "768P", "duration": 5}, 400, "error.type", "bad_request_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res, raw := server.post(t, "/dialects/"+tc.path, tc.body, nil)
@@ -306,7 +336,8 @@ type videoDialect struct {
 	pending, running string
 	done, failed     string
 	runningCode      int
-	url, failure     string
+	url, failure     string // failure is empty where the provider gives no reason
+	missing          int    // status for an unknown job; zero means 404
 }
 
 func getPoll(format string) func(string) (string, string, map[string]any) {
@@ -330,6 +361,11 @@ var videoDialects = []videoDialect{
 		body: map[string]any{"duration": 5}, status: "status", pending: "queued", running: "generating", done: "completed", failed: "error", runningCode: 200, url: "video.url", failure: "error.message"},
 	{name: "ppq", submit: "/v1/videos", id: "id", accepted: 202, poll: getPoll("/v1/videos/%s"),
 		body: map[string]any{"duration": 5}, status: "status", pending: "pending", running: "processing", done: "completed", failed: "failed", runningCode: 202, url: "data.url", failure: "error.message"},
+	{name: "zai", submit: "/api/paas/v4/videos/generations", id: "id", accepted: 200, poll: getPoll("/api/paas/v4/async-result/%s"), missing: 400,
+		body: map[string]any{"duration": 5}, status: "task_status", pending: "PROCESSING", running: "PROCESSING", done: "SUCCESS", failed: "FAIL", runningCode: 200, url: "video_result.0.url"},
+	{name: "minimax", submit: "/v2/video_generation", id: "task_id", accepted: 200, poll: getPoll("/v2/query/video_generation/%s"), missing: 400,
+		body:   map[string]any{"content": []any{map[string]any{"type": "text", "text": "a quiet harbour"}}, "resolution": "768P", "duration": 6, "ratio": "16:9"},
+		status: "task.status", pending: "queued", running: "running", done: "succeeded", failed: "failed", runningCode: 200, url: "task.content.url", failure: "task.error.message"},
 }
 
 func (v videoDialect) start(t *testing.T, server *testServer) string {
@@ -386,10 +422,10 @@ func TestDialectVideoLifecycle(t *testing.T) {
 
 			server = newServer(t, jobScript(scenario.JobSpec{States: []string{"failed"}, Error: "simulated provider failure"}))
 			code, reply = tc.read(t, server, tc.start(t, server))
-			if code != http.StatusOK || lookup(t, reply, tc.status) != tc.failed || lookup(t, reply, tc.failure) != "simulated provider failure" {
+			if code != http.StatusOK || lookup(t, reply, tc.status) != tc.failed || tc.failure != "" && lookup(t, reply, tc.failure) != "simulated provider failure" {
 				t.Errorf("failed = %d %v", code, reply)
 			}
-			if code, _ = tc.read(t, server, "nope"); code != http.StatusNotFound {
+			if code, _ = tc.read(t, server, "nope"); code != cmp.Or(tc.missing, http.StatusNotFound) {
 				t.Errorf("unknown job = %d", code)
 			}
 
@@ -512,6 +548,12 @@ func TestDialectMultipart(t *testing.T) {
 	if res, raw := send("ppq/v1/images/edits"); res.StatusCode != http.StatusOK || lookup(t, decodeMap(t, raw), "data.0.b64_json") == "" {
 		t.Errorf("ppq = %d", res.StatusCode)
 	}
+	if res, raw := send("meta/v1/images/edits"); res.StatusCode != http.StatusOK || lookup(t, decodeMap(t, raw), "output_format") != "webp" {
+		t.Errorf("meta = %d: %s", res.StatusCode, raw)
+	}
+	if res, raw := send("meta/v1/videos"); res.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("meta video = %d: %s", res.StatusCode, raw)
+	}
 	if res, raw := send("xai/v1/images/edits"); res.StatusCode != http.StatusUnsupportedMediaType {
 		t.Errorf("xai = %d: %s", res.StatusCode, raw)
 	}
@@ -598,5 +640,176 @@ func TestDialectsDebugEndpoint(t *testing.T) {
 	}
 	if !slices.Equal(names, scenario.Dialects()) || len(names) != len(dialect.All()) {
 		t.Fatalf("dialects = %v", names)
+	}
+}
+
+// Mistral returns a file id from a conversation, and the file needs the key.
+func TestDialectMistralImage(t *testing.T) {
+	server := newServer(t, func(cfg *config.Config) {
+		cfg.Auth.Mode = "required"
+		cfg.Auth.Keys = []config.APIKey{{Key: "good-key"}}
+	})
+	key := map[string]string{"Authorization": "Bearer good-key"}
+	for _, body := range []map[string]any{
+		{"model": "fake-image", "inputs": "an orange cat", "tools": []any{map[string]any{"type": "image_generation"}}},
+		{"agent_id": "ag_1", "stream": false, "inputs": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "an orange cat"}}}}},
+	} {
+		res, raw := server.post(t, "/dialects/mistral/v1/conversations", body, key)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("conversation = %d: %s", res.StatusCode, raw)
+		}
+		path := "/dialects/mistral/v1/files/" + lookup(t, decodeMap(t, raw), "outputs.1.content.1.file_id").(string) + "/content"
+		if res, raw = server.get(t, path, key); res.StatusCode != http.StatusOK {
+			t.Fatalf("file = %d: %s", res.StatusCode, raw)
+		}
+		if format, width, height := decodeImage(t, raw); format != "png" || width != 1024 || height != 1024 {
+			t.Errorf("file = %s %dx%d", format, width, height)
+		}
+		if res, raw = server.get(t, path, nil); res.StatusCode != http.StatusUnauthorized || decodeMap(t, raw)["detail"] == nil {
+			t.Errorf("file without a key = %d: %s", res.StatusCode, raw)
+		}
+	}
+}
+
+// Z.ai polls images and videos at one path and tells them apart by field name.
+func TestDialectZaiAsyncImageAndCover(t *testing.T) {
+	server := newServer(t, nil)
+	poll := func(submit string, body map[string]any) map[string]any {
+		t.Helper()
+		res, raw := server.post(t, "/dialects/zai/api/paas/v4/"+submit, body, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s = %d: %s", submit, res.StatusCode, raw)
+		}
+		_, raw = server.get(t, "/dialects/zai/api/paas/v4/async-result/"+decodeMap(t, raw)["id"].(string), nil)
+		return decodeMap(t, raw)
+	}
+	asset := func(value any) []byte {
+		t.Helper()
+		path, _ := strings.CutPrefix(value.(string), server.http.URL)
+		res, raw := server.get(t, path, nil)
+		if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "image/png" {
+			t.Fatalf("asset = %d %s", res.StatusCode, res.Header.Get("Content-Type"))
+		}
+		return raw
+	}
+	reply := poll("async/images/generations", map[string]any{"model": "fake-image", "prompt": "x", "size": "1024x1056"})
+	if _, width, height := decodeImage(t, asset(lookup(t, reply, "image_result.0.url"))); width != 1024 || height != 1056 || reply["video_result"] != nil {
+		t.Errorf("image task = %v", reply)
+	}
+	reply = poll("videos/generations", map[string]any{"model": "fake-video", "prompt": "x", "request_id": "request-1"})
+	decodeImage(t, asset(lookup(t, reply, "video_result.0.cover_image_url")))
+	if reply["request_id"] != "request-1" || reply["image_result"] != nil {
+		t.Errorf("video task = %v", reply)
+	}
+	// A synchronous image is a file, not a task.
+	_, raw := server.post(t, "/dialects/zai/api/paas/v4/images/generations", map[string]any{"model": "fake-image", "prompt": "x"}, nil)
+	url := lookup(t, decodeMap(t, raw), "data.0.url").(string)
+	id := strings.TrimSuffix(url[strings.LastIndex(url, "/")+1:], ".png?index=0")
+	if res, _ := server.get(t, "/dialects/zai/api/paas/v4/async-result/"+id, nil); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("polling a synchronous image = %d", res.StatusCode)
+	}
+}
+
+func TestDialectMetaVideo(t *testing.T) {
+	server := newServer(t, nil)
+	body := map[string]any{"model": "fake-video", "prompt": "move @Image1", "reference_images": []any{map[string]any{"file_id": "a"}}, "ratio": "9:16", "duration": 12}
+	res, raw := server.post(t, "/dialects/meta/v1/videos", body, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("submit = %d: %s", res.StatusCode, raw)
+	}
+	path := "/dialects/meta/v1/videos/" + decodeMap(t, raw)["id"].(string)
+	_, raw = server.get(t, path, nil)
+	if reply := decodeMap(t, raw); reply["status"] != "completed" || reply["size"] != "720x1280" || reply["seconds"] != "12" || reply["progress"] != 100.0 {
+		t.Errorf("poll = %s", raw)
+	}
+	if res, raw = server.get(t, path+"/content", nil); res.Header.Get("Content-Type") != "video/mp4" || !bytes.Contains(raw[:16], []byte("ftyp")) {
+		t.Errorf("content = %d %s", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	server = newServer(t, jobScript(scenario.JobSpec{States: []string{"failed"}, Error: "boom"}))
+	_, raw = server.post(t, "/dialects/meta/v1/videos", body, nil)
+	_, raw = server.get(t, "/dialects/meta/v1/videos/"+decodeMap(t, raw)["id"].(string), nil)
+	if reply := decodeMap(t, raw); reply["status"] != "failed" || lookup(t, reply, "error.message") != "boom" {
+		t.Errorf("failed = %s", raw)
+	}
+}
+
+// The older MiniMax flow takes three requests and never leaves HTTP 200.
+func TestDialectMinimaxFileVideo(t *testing.T) {
+	server := newServer(t, func(cfg *config.Config) {
+		cfg.Scenarios = append(cfg.Scenarios, scenario.Spec{
+			Name: "broke", Match: scenario.Match{Dialects: []string{"minimax"}, UserRegex: "no credit"},
+			Respond: scenario.Respond{Type: scenario.TypeError, Error: &scenario.ErrorSpec{Preset: "billing"}},
+		})
+	})
+	const base = "/dialects/minimax/v1/"
+	get := func(path string) map[string]any {
+		t.Helper()
+		res, raw := server.get(t, base+path, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, res.StatusCode, raw)
+		}
+		return decodeMap(t, raw)
+	}
+	_, raw := server.post(t, base+"video_generation", map[string]any{"model": "fake-video", "prompt": "x", "resolution": "1080P"}, nil)
+	task := decodeMap(t, raw)["task_id"].(string)
+	reply := get("query/video_generation?task_id=" + task)
+	if reply["status"] != "Success" || reply["video_width"] != 1920.0 {
+		t.Fatalf("query = %v", reply)
+	}
+	file := reply["file_id"].(string)
+	reply = get("files/retrieve?file_id=" + file)
+	if id := int64(lookup(t, reply, "file.file_id").(float64)); fmt.Sprint(id) != file {
+		t.Errorf("file_id = %d, want %s", id, file)
+	}
+	path, _ := strings.CutPrefix(lookup(t, reply, "file.download_url").(string), server.http.URL)
+	if res, _ := server.get(t, path, nil); res.Header.Get("Content-Type") != "video/mp4" {
+		t.Errorf("download = %d", res.StatusCode)
+	}
+	for _, path := range []string{"files/retrieve?file_id=" + task, "query/video_generation?task_id=1"} {
+		if code := lookup(t, get(path), "base_resp.status_code"); code != 2013.0 {
+			t.Errorf("%s = %v", path, code)
+		}
+	}
+	res, raw := server.post(t, base+"image_generation", map[string]any{"model": "fake-image", "prompt": "no credit"}, nil)
+	if res.StatusCode != http.StatusOK || lookup(t, decodeMap(t, raw), "base_resp.status_code") != 1008.0 {
+		t.Errorf("billing v1 = %d: %s", res.StatusCode, raw)
+	}
+	res, raw = server.post(t, base+"images/generations", map[string]any{"model": "fake-image", "prompt": "no credit"}, nil)
+	if res.StatusCode != http.StatusPaymentRequired || lookup(t, decodeMap(t, raw), "error.type") != "insufficient_balance_error" {
+		t.Errorf("billing h3 = %d: %s", res.StatusCode, raw)
+	}
+}
+
+func TestDialectLabErrors(t *testing.T) {
+	server := newServer(t, func(cfg *config.Config) {
+		for _, preset := range []string{"billing", "rate_limit", "overloaded", "server_error", "model_not_found"} {
+			cfg.Scenarios = append(cfg.Scenarios, scenario.Spec{
+				Name: "lab-" + preset, Match: scenario.Match{UserRegex: "^" + preset + "$"},
+				Respond: scenario.Respond{Type: scenario.TypeError, Error: &scenario.ErrorSpec{Preset: preset}},
+			})
+		}
+	})
+	for _, tc := range []struct {
+		path, preset string
+		status       int
+		field        string
+		want         any
+	}{
+		{"mistral/v1", "billing", 402, "code", "2308"}, {"mistral/v1", "rate_limit", 429, "type", "rate_limited"},
+		{"mistral/v1", "model_not_found", 400, "code", "1500"}, {"mistral/v1", "server_error", 500, "raw_status_code", 500.0},
+		{"deepseek", "billing", 402, "error.code", "insufficient_quota"},
+		{"zai/api/paas/v4", "billing", 429, "error.code", "1113"}, {"zai/api/paas/v4", "rate_limit", 429, "error.code", "1302"},
+		{"zai/api/paas/v4", "overloaded", 429, "error.code", "1305"}, {"zai/api/paas/v4", "model_not_found", 400, "error.code", "1211"},
+		{"meta/v1", "billing", 402, "error.type", "billing_error"}, {"meta/v1", "overloaded", 503, "error.code", "service_overloaded"},
+		{"meta/v1", "model_not_found", 404, "error.code", "model_not_found"},
+		{"minimax/v1", "rate_limit", 429, "error.http_code", "429"},
+		{"moonshot/v1", "model_not_found", 404, "error.type", "resource_not_found_error"},
+	} {
+		res, raw := server.post(t, "/dialects/"+tc.path+"/chat/completions", map[string]any{
+			"model": "fake-gpt-4o", "messages": []any{map[string]any{"role": "user", "content": tc.preset}},
+		}, nil)
+		if res.StatusCode != tc.status || lookup(t, decodeMap(t, raw), tc.field) != tc.want {
+			t.Errorf("%s %s = %d: %s", tc.path, tc.preset, res.StatusCode, raw)
+		}
 	}
 }

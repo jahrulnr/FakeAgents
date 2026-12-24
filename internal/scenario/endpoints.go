@@ -76,5 +76,6 @@ func Dialects() []string {
 	return []string{
 		"venice", "xai", "deepinfra", "nanogpt", "siliconflow", "byteplus", "aimlapi", "ppq",
 		"vercel", "kilo", "pollinations", "requesty", "electronhub", "aihubmix",
+		"mistral", "deepseek", "zai", "meta", "minimax", "moonshot",
 	}
 }
