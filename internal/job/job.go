@@ -45,6 +45,8 @@ type Spec struct {
 	Content     []byte
 	ContentType string
 	ExpiresIn   time.Duration
+	// Meta is provider-owned data carried along with the job.
+	Meta map[string]any
 }
 
 // Entry is a consistent snapshot of one job. Content is the stored fixture and
@@ -65,6 +67,7 @@ type Entry struct {
 	CreatedAt    time.Time
 	ExpiresAt    time.Time
 	Content      []byte
+	Meta         map[string]any
 }
 
 type record struct {
@@ -108,6 +111,7 @@ func (s *Store) Create(id string, spec Spec) Entry {
 	spec.URLs = append([]string(nil), spec.URLs...)
 	spec.Content = append([]byte(nil), spec.Content...)
 	spec.Usage = cloneUsage(spec.Usage)
+	spec.Meta = cloneUsage(spec.Meta)
 
 	s.mu.Lock()
 	if _, exists := s.entries[id]; !exists {
@@ -156,6 +160,20 @@ func (s *Store) Get(id string) (Entry, bool) {
 	return s.snapshotLocked(id, rec, index, true), true
 }
 
+// Expire ends a completed job's media lifetime now, as if the client had asked
+// the provider to delete it. It does nothing to a job still running.
+func (s *Store) Expire(id string) {
+	entry, ok := s.Get(id)
+	if !ok || entry.Status != StatusCompleted {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rec, ok := s.entries[id]; ok {
+		rec.expiresAt = s.clk.Now().Add(-time.Nanosecond)
+	}
+}
+
 // Reset removes every job.
 func (s *Store) Reset() {
 	s.mu.Lock()
@@ -197,7 +215,7 @@ func (s *Store) snapshotLocked(id string, rec *record, index int, deriveExpiry b
 		URLs: append([]string(nil), rec.spec.URLs...), MediaType: rec.spec.MediaType,
 		ContentType: rec.spec.ContentType, Usage: cloneUsage(rec.spec.Usage), Error: errorText,
 		CreatedAt: rec.createdAt, ExpiresAt: rec.expiresAt,
-		Content: append([]byte(nil), rec.spec.Content...),
+		Content: append([]byte(nil), rec.spec.Content...), Meta: cloneUsage(rec.spec.Meta),
 	}
 }
 

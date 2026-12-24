@@ -847,6 +847,34 @@
             ]
           }
         },
+        "dialects": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "venice",
+              "xai",
+              "deepinfra",
+              "nanogpt",
+              "siliconflow",
+              "byteplus",
+              "aimlapi",
+              "ppq",
+              "vercel",
+              "kilo",
+              "pollinations",
+              "requesty",
+              "electronhub",
+              "aihubmix",
+              "mistral",
+              "deepseek",
+              "zai",
+              "meta",
+              "minimax",
+              "moonshot"
+            ]
+          }
+        },
         "models": {
           "type": "array",
           "items": {
@@ -1369,6 +1397,25 @@
         },
         "acp": {
           "$ref": "#/$defs/acpOptions"
+        },
+        "dialects": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "unknown_fields": {
+              "type": "string",
+              "enum": [
+                "documented",
+                "reject",
+                "ignore"
+              ],
+              "default": "documented"
+            },
+            "route_by_host": {
+              "type": "boolean",
+              "default": false
+            }
+          }
         }
       }
     },

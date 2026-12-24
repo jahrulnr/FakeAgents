@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jahrulnr/fakeagents/internal/apierr"
@@ -41,6 +42,7 @@ type Spec struct {
 type Match struct {
 	Providers      []string          `json:"providers,omitempty" yaml:"providers,omitempty"`
 	Endpoints      []string          `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
+	Dialects       []string          `json:"dialects,omitempty" yaml:"dialects,omitempty"`
 	Models         []string          `json:"models,omitempty" yaml:"models,omitempty"`
 	Roles          []string          `json:"roles,omitempty" yaml:"roles,omitempty"`
 	Stream         *bool             `json:"stream,omitempty" yaml:"stream,omitempty"`
@@ -242,6 +244,7 @@ type ErrorSpec struct {
 type Context struct {
 	Provider          string
 	Endpoint          string
+	Dialect           string
 	Model             string
 	Stream            bool
 	ThinkingRequested bool
@@ -270,6 +273,11 @@ func (s *Spec) Validate() error {
 	for _, endpoint := range s.Match.Endpoints {
 		if !ValidEndpoint(endpoint) {
 			problems = append(problems, fmt.Sprintf("unknown endpoint %q", endpoint))
+		}
+	}
+	for _, name := range s.Match.Dialects {
+		if !slices.Contains(Dialects(), name) {
+			problems = append(problems, fmt.Sprintf("unknown dialect %q", name))
 		}
 	}
 	if s.Match.Turn != nil && *s.Match.Turn < 0 {

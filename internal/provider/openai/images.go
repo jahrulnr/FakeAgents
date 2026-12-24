@@ -167,8 +167,7 @@ func (h *Handler) encodeGeneratedImage(prompt string, width, height int, backgro
 			}
 		}
 	} else {
-		hash := sha256.Sum256([]byte(prompt))
-		fill := color.NRGBA{R: hash[0], G: hash[1], B: hash[2], A: 255}
+		fill := promptColor(prompt)
 		if background == "transparent" {
 			fill.A = 0
 		}
@@ -194,6 +193,12 @@ func (h *Handler) encodeGeneratedImage(prompt string, width, height int, backgro
 		return nil, err
 	}
 	return buffer.Bytes(), nil
+}
+
+// promptColor is the deterministic fill of a generated image.
+func promptColor(prompt string) color.NRGBA {
+	hash := sha256.Sum256([]byte(prompt))
+	return color.NRGBA{R: hash[0], G: hash[1], B: hash[2], A: 255}
 }
 
 func (h *Handler) renderImage(w http.ResponseWriter, r *http.Request, req imageRequest, raw map[string]any, endpoint string) {

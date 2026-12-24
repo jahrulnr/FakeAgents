@@ -22,6 +22,7 @@ flowchart LR
 - **Agentic multi-turn scripts.** `respond.steps` drives tool call → tool result → final answer loops, including undeclared tools and malformed arguments.
 - **Steering, queues, and concurrent rooms.** Stateful sequences, independent sessions, slow streams, and an active-request endpoint let you test race conditions across two rooms and queued user messages.
 - **Templates.** Customize chat style per scenario with Go templates. No more monotonous canned answers.
+- **Media dialects.** The model lists of 18 providers and the image and video formats of 12, from gateways such as Venice to labs such as Mistral, Z.ai, Meta (Muse), and MiniMax, including the rejections. See [provider dialects](docs/dialects.md).
 - **Provider quirks.** Required custom headers (for example `x-opencode-session`), Anthropic signatures, OpenAI encrypted reasoning, prompt-cache accounting.
 - **Designed for maintenance.** Explicit dependency injection, small interfaces, no globals, no framework lock-in.
 
@@ -206,6 +207,7 @@ print(message.content[0].text)
 | OpenRouter Decisions / System One (alpha) | `POST` | `/api/alpha/decisions`, `/api/v1/systemone` | — |
 | OpenRouter Extractions (alpha) | `POST` | `/api/alpha/extractions` | — |
 | Models.dev registry for OpenCode | `GET` | `/api.json` | — |
+| [Provider dialects](docs/dialects.md) for media: Venice, xAI, DeepInfra, NanoGPT, SiliconFlow, BytePlus, AIMLAPI, PPQ, Mistral, Z.ai, Meta (Muse), and MiniMax, plus DeepSeek, Kimi, and six more model lists | `GET`, `POST` | `/dialects/{name}` + the provider's own path | chat only |
 
 `/v1/models` is shared by both providers. FakeAgents dispatches to Anthropic when `x-api-key` or `anthropic-version` is present, otherwise to OpenAI.
 
@@ -477,6 +479,7 @@ Debug endpoints are enabled by default when bound to localhost:
 | `GET /_fakeagents/version` | Build info |
 | `GET /_fakeagents/scenarios` | Scenario names and triggers |
 | `GET /_fakeagents/config` | Resolved config, secrets redacted |
+| `GET /_fakeagents/dialects` | Provider dialects, their routes, sources, and unverified parts |
 | `GET /_fakeagents/requests?limit=20` | Recent request summaries |
 | `GET /_fakeagents/sessions` | Turn counters |
 | `GET /_fakeagents/active` | In-flight requests across rooms/sessions |
@@ -542,6 +545,7 @@ Full reference: [docs/configuration.md](docs/configuration.md). Schema: [docs/co
 - [Scenarios and faults](docs/scenarios.md)
 - [Chat templates](docs/templates.md)
 - [Provider fidelity](docs/providers.md)
+- [Provider dialects](docs/dialects.md)
 - [Testing recipes](docs/testing-recipes.md)
 - [JSON Schema](docs/config.schema.json)
 
@@ -598,6 +602,7 @@ The bundled stress test only executes `pwd` inside its own container. The ACP ag
 - Asynchronous image, video, and speech jobs live only in memory. Expiry, progress, and failure are simulations; there is no webhook or callback delivery.
 - `response_format: "url"` is available only on canonical `POST /api/v1/images`; the `/api/v1/images/generations` alias accepts base64 only. Speech `output_delivery: "url"` returns a local job-content URL. These are not real provider-hosted download URLs.
 - OpenRouter speech does not simulate `stream_format: "sse"`, timestamps, voice cloning, input references, or separate tracks.
+- [Provider dialects](docs/dialects.md#what-is-confirmed-and-what-is-not) follow published documentation, not recorded traffic. Each lists what its provider leaves open.
 - Batches, realtime, files, generation history, analytics, and account/management APIs are out of scope.
 - Decisions/System One and Extractions follow the alpha request/response shapes implemented here; alpha provider behavior may change upstream.
 - Model IDs are fake by default, but any model string is accepted unless `defaults.strict_models` is enabled.

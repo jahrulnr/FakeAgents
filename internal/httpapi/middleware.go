@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/fakeagents/internal/apierr"
+	"github.com/jahrulnr/fakeagents/internal/dialect"
 	"github.com/jahrulnr/fakeagents/internal/httpx"
 	"github.com/jahrulnr/fakeagents/internal/observe"
 	"github.com/jahrulnr/fakeagents/internal/ratelimit"
@@ -48,6 +49,25 @@ func (s *Server) basePathMiddleware(next http.Handler) http.Handler {
 		if clone.URL.Path == "" {
 			clone.URL.Path = "/"
 		}
+		next.ServeHTTP(w, clone)
+	})
+}
+
+// dialectHostMiddleware sends a request addressed to a provider's real host to
+// its dialect, for clients that choose a wire format by hostname.
+func (s *Server) dialectHostMiddleware(next http.Handler) http.Handler {
+	if !s.cfg.Providers.Dialects.RouteByHost {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		provider := dialect.ForHost(r.Host)
+		if provider == nil || strings.HasPrefix(r.URL.Path, dialect.Prefix) || strings.HasPrefix(r.URL.Path, "/_fakeagents") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		clone := r.Clone(r.Context())
+		clone.URL.Path = provider.Mount(r.URL.Path)
+		clone.URL.RawPath = ""
 		next.ServeHTTP(w, clone)
 	})
 }
@@ -408,6 +428,7 @@ func (s *Server) wireOptionsFor(r *http.Request, provider string) wire.Options {
 		RequestID:  requestID,
 		APIVersion: s.cfg.Providers.Anthropic.APIVersion,
 		Envelope:   wire.EnvelopeForPath(r.URL.Path),
+		Path:       r.URL.Path,
 	}
 }
 

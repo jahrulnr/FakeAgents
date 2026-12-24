@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/jahrulnr/fakeagents/internal/apierr"
+	"github.com/jahrulnr/fakeagents/internal/dialect"
 	"github.com/jahrulnr/fakeagents/internal/engine"
 	"github.com/jahrulnr/fakeagents/internal/provider/shared"
 	"github.com/jahrulnr/fakeagents/internal/ratelimit"
@@ -31,7 +32,7 @@ func (h *Handler) openRouterPlan(w http.ResponseWriter, r *http.Request, endpoin
 	}
 	sessionKey, turn, turnSet := shared.Session(h.cfg, r, h.sessions, "")
 	req := &engine.Request{
-		Provider: apierr.ProviderOpenAI, Endpoint: endpoint, Model: resolved, Stream: stream,
+		Provider: apierr.ProviderOpenAI, Endpoint: endpoint, Dialect: dialect.NameFromPath(r.URL.Path), Model: resolved, Stream: stream,
 		Messages: []engine.Message{{Role: engine.RoleUser, Content: prompt}},
 		Raw:      raw, Headers: r.Header, RequestID: shared.RequestID(r),
 		SessionKey: sessionKey, Turn: turn, TurnSet: turnSet,

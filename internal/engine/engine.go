@@ -548,6 +548,7 @@ func (e *Engine) resolveScenario(req *Request) (*scenario.Compiled, string, *api
 	ctx := &scenario.Context{
 		Provider:          req.Provider,
 		Endpoint:          req.Endpoint,
+		Dialect:           req.Dialect,
 		Model:             req.Model,
 		Stream:            req.Stream,
 		ThinkingRequested: req.Reasoning.Requested,

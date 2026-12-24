@@ -3,6 +3,7 @@ package openai
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -42,17 +43,10 @@ func (h *Handler) OpenRouterVideos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	videoBytes := deterministicMP4(req["prompt"].(string))
-	if path := h.cfg.Media.VideoFile; path != "" {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(h.cfg.Dir, path)
-		}
-		fixture, err := os.ReadFile(path)
-		if err != nil || len(fixture) == 0 {
-			h.fixtureError(w, r, "Unable to read video fixture.")
-			return
-		}
-		videoBytes = fixture
+	videoBytes, err := h.videoFixture(req["prompt"].(string))
+	if err != nil {
+		h.fixtureError(w, r, err.Error())
+		return
 	}
 
 	id := fmt.Sprintf("gen-vid-%d-%s", h.clock.Now().Unix(), h.ids.Raw(20))
@@ -66,6 +60,22 @@ func (h *Handler) OpenRouterVideos(w http.ResponseWriter, r *http.Request) {
 		ContentType: "video/mp4", ExpiresIn: expiresIn,
 	})
 	writeOpenRouterJobAccepted(w, entry, base+"/api/v1/videos/"+id)
+}
+
+// videoFixture returns media.video_file, or a small MP4 derived from prompt.
+func (h *Handler) videoFixture(prompt string) ([]byte, error) {
+	path := h.cfg.Media.VideoFile
+	if path == "" {
+		return deterministicMP4(prompt), nil
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(h.cfg.Dir, path)
+	}
+	fixture, err := os.ReadFile(path)
+	if err != nil || len(fixture) == 0 {
+		return nil, errors.New("Unable to read video fixture.") //nolint:staticcheck // shown to the client as is
+	}
+	return fixture, nil
 }
 
 // OpenRouterVideo handles GET /api/v1/videos/{jobId}.

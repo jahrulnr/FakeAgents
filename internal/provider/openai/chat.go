@@ -15,6 +15,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/chunk"
 	"github.com/jahrulnr/fakeagents/internal/clock"
 	"github.com/jahrulnr/fakeagents/internal/config"
+	"github.com/jahrulnr/fakeagents/internal/dialect"
 	"github.com/jahrulnr/fakeagents/internal/engine"
 	"github.com/jahrulnr/fakeagents/internal/envelope"
 	"github.com/jahrulnr/fakeagents/internal/httpx"
@@ -114,6 +115,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Headers = r.Header
 	req.RawBody = raw
+	req.Dialect = dialect.NameFromPath(r.URL.Path)
 	shared.RecordTools(r, h.cfg.Debug.RecordToolsEnabled(), req.Tools)
 
 	var model string
@@ -733,6 +735,7 @@ func (h *Handler) options(r *http.Request) wire.Options {
 		Provider:  apierr.ProviderOpenAI,
 		RequestID: shared.RequestID(r),
 		Envelope:  wire.EnvelopeForPath(r.URL.Path),
+		Path:      r.URL.Path,
 	}
 }
 

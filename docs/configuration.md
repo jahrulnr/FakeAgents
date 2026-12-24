@@ -412,6 +412,10 @@ Jobs are not persisted across restarts and `POST /_fakeagents/reset` clears them
       "permission": "mutating",
       "use_client_tools": true,
       "max_turns": 8
+    },
+    "dialects": {
+      "unknown_fields": "documented",
+      "route_by_host": false
     }
   }
 }
@@ -421,6 +425,13 @@ Jobs are not persisted across restarts and `POST /_fakeagents/reset` clears them
 - `require_version`: require the `anthropic-version` header. Disable for lenient clients.
 - `stream_ping`: emit an Anthropic `ping` event after `message_start`.
 - `validate_encrypted_content` / `validate_signatures`: verify replayed opaque reasoning blobs.
+
+### `providers.dialects`
+
+Controls the [provider dialects](dialects.md) under `/dialects/{name}`.
+
+- `unknown_fields`: what happens to a request field the provider does not list. `documented` (default) rejects it only where the provider documents that; elsewhere it has no effect and is named in `X-FakeAgents-Ignored-Fields`. `reject` always rejects, `ignore` never does.
+- `route_by_host`: serve a dialect at its real paths when the `Host` header is the provider's API host. Default `false`.
 
 ### `providers.acp` (stdio agent)
 
