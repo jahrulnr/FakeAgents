@@ -181,7 +181,13 @@ func TestDialectImages(t *testing.T) {
 		{"meta edit", "meta/v1/images/edits", map[string]any{"images": []any{map[string]any{"file_id": "file-1"}}, "output_format": "jpeg"}, "data.0.b64_json", "data", 1, "jpeg", 1600, 1600},
 		{"minimax", "minimax/v1/image_generation", map[string]any{"aspect_ratio": "16:9", "n": 3, "width": 512, "height": 512}, "data.image_urls.0", "data.image_urls", 3, "jpeg", 1280, 720},
 		{"minimax pixels", "minimax/v1/image_generation", map[string]any{"width": 512, "height": 768, "response_format": "base64"}, "data.image_base64.0", "data.image_base64", 1, "jpeg", 512, 768},
-		{"minimax h3", "minimax/v1/images/generations", map[string]any{"area": "1K", "aspect_ratio": "2:1", "output_format": "jpg"}, "data.0.url", "data", 1, "jpeg", 1024, 512},
+		{"minimax h3", "minimax/v1/images/generations", map[string]any{"area": "1K", "aspect_ratio": "2:1", "output_format": "jpg"}, "data.0.url", "data", 1, "jpeg", 1440, 736},
+		{"minimax h3 documented area", "minimax/v1/images/generations", map[string]any{"area": "2K", "aspect_ratio": "16:9", "output_format": "png"}, "data.0.url", "data", 1, "png", 2720, 1536},
+		{"minimax edit", "minimax/v1/images/edits", map[string]any{"images": []any{map[string]any{"image_url": "https://example.com/a.png"}}, "size": "1024x1024", "response_format": "b64_json", "n": 2}, "data.0.b64_json", "data", 2, "jpeg", 1024, 1024},
+		{"venice hint", "venice/api/v1/image/generate", map[string]any{"format": "png", "width": 3000, "height": 1700}, "images.0", "images", 1, "png", 2048, 1152},
+		{"venice largest", "venice/api/v1/image/generate", map[string]any{"format": "jpeg", "width": 2300, "height": 4096}, "images.0", "images", 1, "jpeg", 2304, 4096},
+		{"zai wide", "zai/api/paas/v4/images/generations", map[string]any{"size": "1728x960"}, "data.0.url", "data", 1, "png", 1728, 960},
+		{"zai tall", "zai/api/paas/v4/images/generations", map[string]any{"size": "960x1728"}, "data.0.url", "data", 1, "png", 960, 1728},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := map[string]any{"model": "fake-image", "prompt": "a small blue square"}
@@ -257,7 +263,7 @@ func TestDialectRejections(t *testing.T) {
 		{"venice rejects unlisted", "venice/api/v1/images/generations", with(map[string]any{"aspect_ratio": "16:9"}), 400, "details._errors.0", "Unrecognized key(s) in object: 'aspect_ratio'"},
 		{"venice native rejects size", "venice/api/v1/image/generate", with(map[string]any{"size": "1024x1024"}), 400, "error", "Unrecognized key(s) in object: 'size'"},
 		{"venice one image", "venice/api/v1/images/generations", with(map[string]any{"n": 2}), 400, "details.n._errors.0", "n must be between 1 and 1"},
-		{"venice width", "venice/api/v1/image/generate", with(map[string]any{"width": 2048}), 400, "details.width._errors.0", "width must be between 1 and 1280"},
+		{"venice width", "venice/api/v1/image/generate", with(map[string]any{"width": 4097}), 400, "details.width._errors.0", "width must be between 1 and 4096"},
 		{"venice duration", "venice/api/v1/video/queue", with(nil), 400, "error", "duration is required"},
 		{"xai type", "xai/v1/images/generations", with(map[string]any{"n": "2"}), 422, "code", "invalid_argument"},
 		{"xai value", "xai/v1/images/generations", with(map[string]any{"resolution": "4k"}), 400, "error", "resolution must be one of 1k, 2k"},
@@ -289,6 +295,12 @@ func TestDialectRejections(t *testing.T) {
 		{"minimax in a 200", "minimax/v1/image_generation", with(map[string]any{"n": 10}), 200, "base_resp.status_code", 2013.0},
 		{"minimax lone width", "minimax/v1/image_generation", with(map[string]any{"width": 512}), 200, "base_resp.status_code", 2013.0},
 		{"minimax h3", "minimax/v1/images/generations", with(map[string]any{"size": "1024x1024", "area": "1K"}), 400, "error.http_code", "400"},
+		{"minimax edit without image", "minimax/v1/images/edits", with(nil), 400, "error.message", "images is required (2013)"},
+		{"minimax mask", "minimax/v1/images/edits", with(map[string]any{"mask": "a"}), 400, "error.message", "mask is not supported (2013)"},
+		{"minimax base64 area", "minimax/v1/images/generations", with(map[string]any{"response_format": "b64_json", "n": 5}), 400, "error.type", "bad_request_error"},
+		{"mistral voice", "mistral/v1/audio/speech", map[string]any{"input": "hi"}, 400, "message", "Either ref_audio or voice must be provided."},
+		{"mistral language", "mistral/v1/audio/speech", map[string]any{"input": "hi", "voice_id": "v", "language": "en-GB"}, 400, "param", "language"},
+		{"mistral input", "mistral/v1/audio/speech", map[string]any{"voice_id": "v"}, 422, "detail.0.loc.1", "input"},
 		{"minimax long 1080P", "minimax/v1/video_generation", with(map[string]any{"duration": 10, "resolution": "1080P"}), 200, "base_resp.status_code", 2013.0},
 		{"minimax adaptive text", "minimax/v2/video_generation", map[string]any{"model": "fake-video", "content": []any{map[string]any{"type": "text", "text": "x"}}, "resolution": "768P", "duration": 5}, 400, "error.type", "bad_request_error"},
 	} {
@@ -551,6 +563,9 @@ func TestDialectMultipart(t *testing.T) {
 	if res, raw := send("meta/v1/images/edits"); res.StatusCode != http.StatusOK || lookup(t, decodeMap(t, raw), "output_format") != "webp" {
 		t.Errorf("meta = %d: %s", res.StatusCode, raw)
 	}
+	if res, raw := send("minimax/v1/images/edits"); res.StatusCode != http.StatusOK || lookup(t, decodeMap(t, raw), "output_format") != "jpeg" {
+		t.Errorf("minimax = %d: %s", res.StatusCode, raw)
+	}
 	if res, raw := send("meta/v1/videos"); res.StatusCode != http.StatusUnsupportedMediaType {
 		t.Errorf("meta video = %d: %s", res.StatusCode, raw)
 	}
@@ -811,5 +826,89 @@ func TestDialectLabErrors(t *testing.T) {
 		if res.StatusCode != tc.status || lookup(t, decodeMap(t, raw), tc.field) != tc.want {
 			t.Errorf("%s %s = %d: %s", tc.path, tc.preset, res.StatusCode, raw)
 		}
+	}
+}
+
+// An importer reads every NanoGPT list, so each must answer and hold its kind.
+func TestDialectNanoGPTLists(t *testing.T) {
+	server := newServer(t, func(cfg *config.Config) {
+		cfg.Models = append(cfg.Models, config.Model{ID: "lab/image/plain", InputModalities: []string{"text"}, OutputModalities: []string{"image"}})
+	})
+	for path, id := range map[string]string{
+		"models": "fake-gpt-4o", "image-models": "fake-image", "video-models": "fake-video", "audio-models": "fake-tts",
+		"embedding-models": "fake-embed", "rerank-models": "fake-rerank", "images/models": "fake-image",
+	} {
+		if models := server.dialectList(t, "nanogpt/api/v1/"+path, "data", "id"); models[id] == nil {
+			t.Errorf("%s misses %s", path, id)
+		}
+	}
+	if entry := server.dialectList(t, "nanogpt/api/v1/embedding-models", "data", "id")["fake-embed"]; entry["dimensions"] != 8.0 || entry["max_tokens"] != 8192.0 {
+		t.Errorf("embedding entry = %v", entry)
+	}
+	if _, detailed := server.dialectList(t, "nanogpt/api/v1/models", "data", "id")["fake-gpt-4o"]["capabilities"]; detailed {
+		t.Error("models must be compact without detailed=true")
+	}
+	entry := server.dialectList(t, "nanogpt/api/v1/models?detailed=true", "data", "id")["fake-gpt-4o"]
+	if lookup(t, entry, "capabilities.vision") != true || entry["context_length"] != 128000.0 {
+		t.Errorf("detailed entry = %v", entry)
+	}
+
+	// The list names the path to follow, slashes in the id included.
+	for id, references := range map[string]bool{"fake-image": true, "lab/image/plain": false} {
+		path := server.dialectList(t, "nanogpt/api/v1/images/models", "data", "id")[id]["endpoints"].(string)
+		res, raw := server.get(t, "/dialects/nanogpt"+path, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, res.StatusCode, raw)
+		}
+		reply := decodeMap(t, raw)
+		_, constrained := lookup(t, reply, "endpoints.0").(map[string]any)["input_reference_constraints"]
+		if reply["id"] != id || lookup(t, reply, "endpoints.0.pricing.0.unit") != "image" || constrained != references {
+			t.Errorf("%s = %s", path, raw)
+		}
+	}
+	for _, path := range []string{"nope/endpoints", "fake-gpt-4o/endpoints", "fake-image"} {
+		if res, raw := server.get(t, "/dialects/nanogpt/api/v1/images/models/"+path, nil); res.StatusCode != http.StatusNotFound {
+			t.Errorf("%s = %d: %s", path, res.StatusCode, raw)
+		}
+	}
+}
+
+func TestDialectMistralSpeech(t *testing.T) {
+	server := newServer(t, nil)
+	body := map[string]any{"model": "fake-tts", "input": "hello", "voice_id": "gb_jane_neutral", "response_format": "wav"}
+	res, raw := server.post(t, "/dialects/mistral/v1/audio/speech", body, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("speech = %d: %s", res.StatusCode, raw)
+	}
+	whole, err := base64.StdEncoding.DecodeString(decodeMap(t, raw)["audio_data"].(string))
+	if err != nil || !bytes.HasPrefix(whole, []byte("RIFF")) {
+		t.Fatalf("audio = %x, %v", whole[:min(4, len(whole))], err)
+	}
+
+	body["stream"] = true
+	res, raw = server.post(t, "/dialects/mistral/v1/audio/speech", body, nil)
+	if res.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("stream = %d %s", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	var joined []byte
+	events := strings.Split(strings.TrimSpace(string(raw)), "\n\n")
+	for i, event := range events {
+		name, data, _ := strings.Cut(event, "\ndata: ")
+		payload := decodeMap(t, []byte(data))
+		if i == len(events)-1 {
+			if name != "event: speech.audio.done" || payload["usage"] == nil {
+				t.Errorf("last event = %s", event)
+			}
+			break
+		}
+		chunk, _ := base64.StdEncoding.DecodeString(payload["audio_data"].(string))
+		joined = append(joined, chunk...)
+	}
+	if !bytes.Equal(joined, whole) {
+		t.Errorf("chunks join to %d bytes, want %d", len(joined), len(whole))
+	}
+	entry := server.dialectList(t, "mistral/v1/models", "data", "id")["fake-tts"]
+	if lookup(t, entry, "capabilities.audio_speech") != true || entry["audio_speech_capabilities"] == nil {
+		t.Errorf("list entry = %v", entry)
 	}
 }

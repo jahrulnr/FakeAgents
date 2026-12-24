@@ -3,6 +3,7 @@ package dialect
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -43,11 +44,13 @@ var venice = &Dialect{
 	},
 	Sources: []string{
 		"https://docs.venice.ai/swagger.yaml",
+		"https://docs.venice.ai/guides/media/image-generation.md",
 		"https://docs.venice.ai/guides/media/video-generation",
 	},
 	Unverified: []string{
 		"the exact wording of error messages",
 		"the list returned without ?type= (text models here)",
+		"which model type a simulated image model is: a size up to 1280 a side is exact, a larger one picks the nearest ratio and tier",
 	},
 	Routes: []Route{
 		modelsRoute("/api/v1/models", veniceModels),
@@ -66,8 +69,8 @@ var venice = &Dialect{
 					return ""
 				}},
 				enum("format", "jpeg", "png", "webp"),
-				between("width", Integer, 1, 1280),
-				between("height", Integer, 1, 1280),
+				between("width", Integer, 1, 4096),
+				between("height", Integer, 1, 4096),
 				{Name: "inpaint", Type: Object, Nullable: true},
 				between("lora_strength", Integer, 0, 100),
 				between("variants", Integer, 1, 4),
@@ -84,6 +87,11 @@ var venice = &Dialect{
 				order := ImageOrder{
 					Count: number(body, "variants", 1), Format: text(body, "format", "webp"),
 					Width: number(body, "width", 1024), Height: number(body, "height", 1024),
+				}
+				// Up to 1280 a side is an exact canvas. Beyond that only models
+				// that list ratios accept it, as a hint for ratio and tier.
+				if max(order.Width, order.Height) > 1280 {
+					order.Width, order.Height = veniceHint(order.Width, order.Height)
 				}
 				if text(body, "aspect_ratio", "") != "" || text(body, "resolution", "") != "" {
 					order.Width, order.Height = frame(text(body, "resolution", "1K"), text(body, "aspect_ratio", "1:1"))
@@ -223,6 +231,27 @@ func pixels(size string) (int, int) {
 	return 1024, 1024
 }
 
+var veniceRatios = []string{"1:1", "16:9", "9:16"}
+
+// veniceHint picks the listed ratio nearest to a size, and the tier by its
+// long edge.
+func veniceHint(width, height int) (int, int) {
+	want, best, nearest := float64(width)/float64(height), "", math.Inf(1)
+	for _, ratio := range veniceRatios {
+		w, h := frame("1K", ratio)
+		if distance := math.Abs(math.Log(want * float64(h) / float64(w))); distance < nearest {
+			best, nearest = ratio, distance
+		}
+	}
+	tier := "1K"
+	if edge := max(width, height); edge > 3072 {
+		tier = "4K"
+	} else if edge > 1536 {
+		tier = "2K"
+	}
+	return frame(tier, best)
+}
+
 func veniceDurations() []string {
 	durations := []string{"-1", "1 gen", "auto", "Auto"}
 	for seconds := 1; seconds <= 30; seconds++ {
@@ -258,8 +287,8 @@ func veniceModels(query url.Values, models []config.Model) (any, *Problem) {
 			spec["constraints"] = map[string]any{
 				"promptCharacterLimit": 7500, "widthHeightDivisor": 8,
 				"steps":        map[string]int{"default": 25, "max": 50},
-				"aspectRatios": []string{"1:1", "16:9", "9:16"}, "defaultAspectRatio": "1:1",
-				"resolutions": []string{"1K"}, "defaultResolution": "1K",
+				"aspectRatios": veniceRatios, "defaultAspectRatio": "1:1",
+				"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "1K",
 			}
 		case "video":
 			spec["constraints"] = map[string]any{

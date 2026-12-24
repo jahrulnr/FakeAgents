@@ -39,6 +39,9 @@ const (
 	KindVideoPoll
 	KindVideoContent
 	KindVideoComplete
+	// KindModel describes one catalog entry.
+	KindModel
+	KindSpeech
 )
 
 // Dialect is one provider's wire format.
@@ -86,6 +89,10 @@ type Route struct {
 
 	// Models renders a model list.
 	Models func(query url.Values, models []config.Model) (any, *Problem)
+	// Model renders one entry of a KindModel route, or nil when it is unknown.
+	Model func(r *http.Request, models []config.Model) any
+	// Speech renders generated audio.
+	Speech func(body map[string]any, audio []byte) Reply
 	// Check validates fields that depend on each other.
 	Check func(body map[string]any) *Problem
 	// InvalidAsJob accepts an invalid value and reports it as a failed job, for
@@ -192,6 +199,8 @@ type Problem struct {
 	Param   string
 	Code    string
 	Message string
+	// Status overrides the dialect's status for rejected bodies.
+	Status int
 }
 
 // OK is a 200 JSON reply.
@@ -269,6 +278,9 @@ func (d *Dialect) Endpoint(path string) string {
 }
 
 func matchPattern(pattern, path string) bool {
+	if prefix, _, ok := strings.Cut(pattern, "{path...}"); ok {
+		return strings.HasPrefix(path, prefix)
+	}
 	want, got := strings.Split(pattern, "/"), strings.Split(path, "/")
 	if len(want) != len(got) {
 		return false
@@ -292,6 +304,9 @@ func (d *Dialect) Reject(problem *Problem) *apierr.Error {
 	}
 	if problem.Code == CodeType && d.TypeStatus != 0 {
 		status = d.TypeStatus
+	}
+	if problem.Status != 0 {
+		status = problem.Status
 	}
 	code := problem.Code
 	if code == "" {

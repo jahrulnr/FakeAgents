@@ -26,6 +26,17 @@ func (h *Handler) DialectRoute(provider *dialect.Dialect, route *dialect.Route) 
 	switch route.Kind {
 	case dialect.KindModels:
 		return func(w http.ResponseWriter, r *http.Request) { h.dialectModels(w, r, provider, route) }
+	case dialect.KindModel:
+		return func(w http.ResponseWriter, r *http.Request) {
+			body := route.Model(r, h.engine.AllModels())
+			if body == nil {
+				h.fail(w, r, h.options(r), apierr.MustPreset(apierr.ProviderOpenAI, "model_not_found"))
+				return
+			}
+			_ = httpx.WriteJSON(w, http.StatusOK, body)
+		}
+	case dialect.KindSpeech:
+		return func(w http.ResponseWriter, r *http.Request) { h.dialectSpeech(w, r, provider, route) }
 	case dialect.KindChat:
 		return h.ChatCompletions
 	case dialect.KindImage:
@@ -169,6 +180,35 @@ func (h *Handler) dialectImageBytes(order dialect.ImageOrder) ([]byte, error) {
 		return solidWebP(order.Prompt, order.Width, order.Height), nil
 	}
 	return h.encodeGeneratedImage(order.Prompt, order.Width, order.Height, "opaque", order.Format, -1)
+}
+
+func (h *Handler) dialectSpeech(w http.ResponseWriter, r *http.Request, provider *dialect.Dialect, route *dialect.Route) {
+	body, problem, apiErr := h.dialectBody(w, r, route)
+	if problem != nil {
+		apiErr = provider.Reject(problem)
+	}
+	if apiErr != nil {
+		h.fail(w, r, h.options(r), apiErr)
+		return
+	}
+	model, _ := body["model"].(string)
+	if model == "" {
+		model = "fake-tts"
+	}
+	format, _ := body["response_format"].(string)
+	if format == "" {
+		format = "mp3"
+	}
+	plan := h.openRouterPlan(w, r, route.Endpoint, model, dialectPrompt(route, body), body, body["stream"] == true)
+	if plan == nil || h.clock.Sleep(r.Context(), plan.Latency.Total) != nil {
+		return
+	}
+	audio, err := h.speechFixtureBytes(format)
+	if err != nil {
+		h.fixtureError(w, r, "Unable to read speech fixture.")
+		return
+	}
+	h.dialectReply(w, r, route.Speech(body, audio))
 }
 
 func (h *Handler) dialectVideoSubmit(w http.ResponseWriter, r *http.Request, provider *dialect.Dialect, route *dialect.Route) {

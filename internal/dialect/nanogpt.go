@@ -43,7 +43,10 @@ var nanogpt = &Dialect{
 		"https://docs.nano-gpt.com/api-reference/endpoint/image-models.md",
 		"https://docs.nano-gpt.com/api-reference/endpoint/video-models.md",
 		"https://docs.nano-gpt.com/api-reference/endpoint/audio-models.md",
+		"https://docs.nano-gpt.com/api-reference/endpoint/embedding-models.md",
+		"https://docs.nano-gpt.com/api-reference/endpoint/rerank.md",
 		"https://docs.nano-gpt.com/api-reference/endpoint/image-api-models.md",
+		"https://docs.nano-gpt.com/api-reference/endpoint/image-api-model-endpoints.md",
 		"https://docs.nano-gpt.com/api-reference/endpoint/image-api-generate.md",
 		"https://docs.nano-gpt.com/api-reference/endpoint/image-generation-openai.md",
 		"https://docs.nano-gpt.com/api-reference/endpoint/video-generation.md",
@@ -52,20 +55,23 @@ var nanogpt = &Dialect{
 		"https://docs.nano-gpt.com/api-reference/miscellaneous/error-handling.md",
 	},
 	Unverified: []string{
+		"the entries of /api/v1/rerank-models (the docs give the path only)",
+		"the error for an unknown image model",
 		"the success body of POST /api/v1/images (the /v1/images/generations body is used)",
 		"the poll body: the examples show the nested form used here, the OpenAPI schema a flat one",
 	},
 	Routes: slices.Concat([]Route{
-		modelsRoute("/api/v1/models", listOf(func(model config.Model) map[string]any {
-			if kind(model) != "text" {
-				return nil
-			}
-			return base(model)
-		})),
+		modelsRoute("/api/v1/models", nanoTextModels),
 		modelsRoute("/api/v1/image-models", nanoModels(false, "image")),
 		modelsRoute("/api/v1/video-models", nanoModels(false, "video")),
 		modelsRoute("/api/v1/audio-models", nanoModels(false, "speech", "transcription")),
+		modelsRoute("/api/v1/embedding-models", listOf(nanoEmbedding)),
+		modelsRoute("/api/v1/rerank-models", listOf(nanoRerank)),
 		modelsRoute("/api/v1/images/models", nanoModels(true, "image")),
+		{
+			// Model ids contain slashes, so the pattern cannot end in /endpoints.
+			Kind: KindModel, Method: "GET", Path: "/api/v1/images/models/{path...}", Endpoint: scenario.EndpointModels, Model: nanoImageEndpoints,
+		},
 		chatRoute("/api/v1/chat/completions"),
 		{
 			Kind: KindImage, Method: "POST", Path: "/api/v1/images", Endpoint: scenario.EndpointImages, AssetTTL: 24 * time.Hour,
@@ -281,10 +287,7 @@ func nanoModels(imageAPI bool, kinds ...string) func(url.Values, []config.Model)
 				entry["capabilities"] = nanoImageCapabilities(model)
 				entry["supports_streaming"], entry["category"] = false, "image"
 				entry["endpoints"] = "/api/v1/images/models/" + model.ID + "/endpoints"
-				entry["supported_parameters"] = map[string]any{
-					"resolution": map[string]any{"type": "enum", "values": []string{"1k", "2k"}, "default": "1k"},
-					"n":          map[string]any{"type": "range", "min": 1, "max": 10, "default": 1},
-				}
+				entry["supported_parameters"] = nanoImageParameters()
 			case modality == "image":
 				architecture["modality"] = "text->image"
 				entry["capabilities"] = nanoImageCapabilities(model)
@@ -309,6 +312,87 @@ func nanoModels(imageAPI bool, kinds ...string) func(url.Values, []config.Model)
 		body := list(data)
 		body["meta"] = map[string]any{"count": len(data), "generated_at": time.Unix(1700000000, 0).UTC().Format(time.RFC3339)}
 		return body, nil
+	}
+}
+
+func nanoTextModels(query url.Values, models []config.Model) (any, *Problem) {
+	return list(collect(models, func(model config.Model) map[string]any {
+		if kind(model) != "text" {
+			return nil
+		}
+		entry := base(model)
+		if query.Get("detailed") != "true" {
+			return entry
+		}
+		entry["name"], entry["description"] = displayName(model), "Simulated model served by FakeAgents."
+		entry["context_length"], entry["max_output_tokens"] = model.ContextWindow, model.MaxOutputTokens
+		entry["supported_service_tiers"] = []string{}
+		entry["capabilities"] = map[string]bool{
+			"vision": model.HasCapability("vision"), "video_input": slices.Contains(model.InputModalities, "video"),
+			"audio_input": slices.Contains(model.InputModalities, "audio"), "reasoning": model.HasCapability("reasoning"),
+			"tool_calling": model.HasCapability("tools"), "parallel_tool_calls": model.HasCapability("tools"),
+			"structured_output": model.HasCapability("structured_output"), "pdf_upload": false, "batch_api": false,
+		}
+		entry["pricing"] = map[string]any{
+			"prompt": price(model, "prompt") * 1e6, "completion": price(model, "completion") * 1e6, "currency": "USD", "unit": "per_million_tokens",
+		}
+		return entry
+	})), nil
+}
+
+func nanoEmbedding(model config.Model) map[string]any {
+	if kind(model) != "embeddings" {
+		return nil
+	}
+	entry := base(model)
+	entry["name"], entry["description"] = displayName(model), "Simulated model served by FakeAgents."
+	entry["dimensions"], entry["max_dimensions"], entry["supports_dimensions"] = model.Dimensions, model.Dimensions, true
+	entry["max_tokens"], entry["zero_data_retention"] = model.ContextWindow, false
+	entry["pricing"] = map[string]any{"per_million_tokens": price(model, "prompt") * 1e6, "currency": "USD"}
+	return entry
+}
+
+// nanoRerank borrows the embedding entry: the docs name the path only.
+func nanoRerank(model config.Model) map[string]any {
+	if kind(model) != "rerank" {
+		return nil
+	}
+	entry := base(model)
+	entry["name"], entry["description"] = displayName(model), "Simulated model served by FakeAgents."
+	entry["max_tokens"] = model.ContextWindow
+	entry["pricing"] = map[string]any{"per_million_tokens": price(model, "prompt") * 1e6, "currency": "USD"}
+	return entry
+}
+
+func nanoImageEndpoints(r *http.Request, models []config.Model) any {
+	id, ok := strings.CutSuffix(r.PathValue("path"), "/endpoints")
+	index := slices.IndexFunc(models, func(model config.Model) bool { return model.ID == id && kind(model) == "image" })
+	if !ok || index < 0 {
+		return nil
+	}
+	endpoint := map[string]any{
+		"provider_name": "FakeAgents", "provider_slug": "fakeagents", "provider_tag": nil,
+		"supported_parameters": nanoImageParameters(), "allowed_passthrough_parameters": []string{}, "supports_streaming": false,
+		"pricing": []any{
+			map[string]any{"billable": "output_image", "unit": "image", "cost_usd": 0, "resolution": "1k"},
+			map[string]any{"billable": "output_image", "unit": "image", "cost_usd": 0, "resolution": "2k"},
+		},
+	}
+	if slices.Contains(models[index].InputModalities, "image") {
+		endpoint["input_reference_constraints"] = map[string]any{
+			"max_items": 16,
+			"route": map[string]any{
+				"min_width": 8, "min_height": 8, "max_bytes": 31457280, "formats": []string{"png", "jpeg", "webp"}, "source": "route-preflight",
+			},
+		}
+	}
+	return map[string]any{"id": id, "endpoints": []any{endpoint}}
+}
+
+func nanoImageParameters() map[string]any {
+	return map[string]any{
+		"resolution": map[string]any{"type": "enum", "values": []string{"1k", "2k"}, "default": "1k"},
+		"n":          map[string]any{"type": "range", "min": 1, "max": 10, "default": 1},
 	}
 }
 
