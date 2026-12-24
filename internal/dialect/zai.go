@@ -18,6 +18,7 @@ var zai = &Dialect{
 	Name: "zai", Title: "Z.ai", Hosts: []string{"api.z.ai"},
 	Error: zaiError,
 	Sources: []string{
+		"https://docs.z.ai/guides/image/glm-image.md",
 		"https://docs.z.ai/api-reference/image/generate-image.md",
 		"https://docs.z.ai/api-reference/image/generate-image-async.md",
 		"https://docs.z.ai/api-reference/video/generate-video.md",
@@ -27,6 +28,7 @@ var zai = &Dialect{
 	Unverified: []string{
 		"the model list (the API reference has none, so GET /api/paas/v4/models is not served)",
 		"the nested error object follows the error page; the endpoint schemas show code and message at the top level",
+		"the smallest side: 512 follows the model guide; the endpoint page says 1024, yet recommends 1728x960",
 		"the code for an unknown task id (1214 here), and that a failed task carries only its status",
 	},
 	Routes: []Route{
@@ -90,8 +92,8 @@ func zaiImageFields(qualities ...string) *Schema {
 		required(str("model")), required(str("prompt")), enum("quality", qualities...),
 		{Name: "size", Type: String, Check: func(value any) string {
 			width, height, ok := parsePixels(value.(string))
-			if !ok || width%32 != 0 || height%32 != 0 || min(width, height) < 1024 || max(width, height) > 2048 {
-				return "size must be WIDTHxHEIGHT with sides between 1024 and 2048 that divide by 32"
+			if !ok || width%32 != 0 || height%32 != 0 || min(width, height) < 512 || max(width, height) > 2048 {
+				return "size must be WIDTHxHEIGHT with sides between 512 and 2048 that divide by 32"
 			}
 			return ""
 		}},

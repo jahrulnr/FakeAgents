@@ -1,6 +1,10 @@
 package dialect
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,10 +26,13 @@ var mistral = &Dialect{
 		"https://docs.mistral.ai/api/endpoint/models",
 		"https://docs.mistral.ai/api/endpoint/beta/conversations",
 		"https://docs.mistral.ai/studio/agents/agent-tools/image-generation",
+		"https://docs.mistral.ai/api/endpoint/audio/speech",
+		"https://docs.mistral.ai/studio/audio/text-to-speech/generate-speech",
 		"https://docs.mistral.ai/resources/error-glossary.md",
 	},
 	Unverified: []string{
 		"model with an image_generation tool and no agent: both fields exist, but the only example uses an agent",
+		"the raw event and data lines of streamed speech (the docs name the events and their fields)",
 		"loc as [\"body\", field] in a 422",
 		"the model list leaves out rerank, decision, extraction, video, and image models, which have no capability flag",
 	},
@@ -64,10 +71,50 @@ var mistral = &Dialect{
 			ImageReply: mistralConversation,
 		},
 		{
+			Kind: KindSpeech, Method: "POST", Path: "/v1/audio/speech", Endpoint: scenario.EndpointSpeech,
+			Schema: &Schema{Fields: []Field{
+				required(str("input")), nullable(str("model")), nullable(str("voice_id")), nullable(str("ref_audio")),
+				nullable(str("voice_locale")), nullable(str("language")), enum("response_format", "pcm", "wav", "mp3", "flac", "opus"),
+				boolean("stream"), nullable(between("expressiveness", Number, 1, 4)), {Name: "phoneme_hints", Type: Object, Nullable: true},
+				nullable(boolean("watermarking")), nullable(array("conversation_history")),
+				{Name: "metadata", Type: Object, Nullable: true}, nullable(str("prompt_cache_key")),
+			}},
+			Check: func(body map[string]any) *Problem {
+				if text(body, "voice_id", "") == "" && text(body, "ref_audio", "") == "" {
+					return &Problem{Param: "voice_id", Status: http.StatusBadRequest, Message: "Either ref_audio or voice must be provided."}
+				}
+				if strings.ContainsAny(text(body, "language", ""), "-_") {
+					return &Problem{Param: "language", Status: http.StatusBadRequest, Message: "language must be a base language code"}
+				}
+				return nil
+			},
+			Prompt: func(body map[string]any) string { return text(body, "input", "") },
+			Speech: mistralSpeech,
+		},
+		{
 			Kind: KindVideoContent, Method: "GET", Path: "/v1/files/{file_id}/content", Endpoint: scenario.EndpointImagesContent,
 			JobID: func(r *http.Request, _ map[string]any) string { return r.PathValue("file_id") },
 		},
 	},
+}
+
+// mistralSpeech wraps the audio in JSON, or in server-sent events whose
+// chunks join into the same file.
+func mistralSpeech(body map[string]any, audio []byte) Reply {
+	if body["stream"] != true {
+		return OK(map[string]any{"audio_data": base64.StdEncoding.EncodeToString(audio)})
+	}
+	var out bytes.Buffer
+	send := func(event string, data map[string]any) {
+		data["type"] = event
+		encoded, _ := json.Marshal(data)
+		fmt.Fprintf(&out, "event: %s\ndata: %s\n\n", event, encoded)
+	}
+	for chunk := range slices.Chunk(audio, 8192) {
+		send("speech.audio.delta", map[string]any{"audio_data": base64.StdEncoding.EncodeToString(chunk)})
+	}
+	send("speech.audio.done", map[string]any{"usage": map[string]int{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}})
+	return Reply{Status: http.StatusOK, Raw: out.Bytes(), ContentType: "text/event-stream"}
 }
 
 func mistralModel(model config.Model) map[string]any {
@@ -89,8 +136,15 @@ func mistralModel(model config.Model) map[string]any {
 	entry["type"], entry["name"], entry["capabilities"] = "base", displayName(model), capabilities
 	entry["description"], entry["max_context_length"] = "Simulated model served by FakeAgents.", model.ContextWindow
 	entry["aliases"], entry["internal"] = append([]string{}, model.Aliases...), false
-	for _, name := range []string{"deprecation", "deprecation_replacement_model", "default_model_temperature", "billing_model_name", "released_at"} {
+	for _, name := range []string{"deprecation", "deprecation_replacement_model", "default_model_temperature", "billing_model_name", "released_at",
+		"audio_speech_capabilities", "audio_transcription_capabilities"} {
 		entry[name] = nil
+	}
+	if flag == "audio_speech" {
+		entry["audio_speech_capabilities"] = map[string]any{
+			"expressiveness": true, "instruction": false, "modes": []string{"offline"}, "phoneme_hints": true,
+			"response_formats": []string{"mp3", "wav", "pcm", "flac", "opus"},
+		}
 	}
 	return entry
 }

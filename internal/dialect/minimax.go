@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -27,6 +28,7 @@ var minimax = &Dialect{
 		"https://platform.minimax.io/docs/api-reference/models/openai/list-models.md",
 		"https://platform.minimax.io/docs/api-reference/image-generation-t2i.md",
 		"https://platform.minimax.io/docs/api-reference/image-generation-h3-generations",
+		"https://platform.minimax.io/docs/api-reference/image-generation-h3-edits.md",
 		"https://platform.minimax.io/docs/api-reference/video-generation-t2v.md",
 		"https://platform.minimax.io/docs/api-reference/video-generation-i2v.md",
 		"https://platform.minimax.io/docs/api-reference/video-generation-fl2v.md",
@@ -41,7 +43,7 @@ var minimax = &Dialect{
 		"that the model list holds chat models only, as its example does",
 		"the pixels of each v1 video resolution other than 1080P",
 		"HTTP 400 for an unknown v2 task id",
-		"the exact pixels behind the area tiers of /v1/images/generations",
+		"the exact pixels behind the area tiers, except 2K at 16:9",
 	},
 	Routes: []Route{
 		modelsRoute("/v1/models", listOf(func(model config.Model) map[string]any {
@@ -92,16 +94,27 @@ var minimax = &Dialect{
 		},
 		{
 			Kind: KindImage, Method: "POST", Path: "/v1/images/generations", Endpoint: scenario.EndpointImages,
-			Schema: &Schema{Fields: []Field{
-				required(str("model")), required(between("prompt", String, 1, 32000)), boolean("disable_prompt_enhanced"),
-				between("n", Integer, 1, 10), {Name: "size", Type: String, Check: minimaxSize},
-				{Name: "aspect_ratio", Type: String, Check: minimaxRatio}, enum("area", "1K", "2K", "4K"),
-				enum("output_format", "png", "jpeg", "jpg", "webp"), enum("response_format", "url", "b64_json"),
-				boolean("stream"), between("output_compression", Integer, 0, 100),
-			}},
-			Check:      minimaxLayout,
-			Image:      minimaxH3Image,
-			ImageReply: minimaxH3Reply,
+			Schema: minimaxH3Fields(boolean("disable_prompt_enhanced")), Check: minimaxLayout, Image: minimaxH3Image, ImageReply: minimaxH3Reply,
+		},
+		{
+			Kind: KindImage, Method: "POST", Path: "/v1/images/edits", Endpoint: scenario.EndpointImages, Form: FormAllowed,
+			// images is the JSON form; multipart uploads image or image[].
+			Schema: minimaxH3Fields(between("images", Array, 1, 16), str("image"), str("image[]"), Field{
+				Name: "mask", Type: String | Array | Object, Check: func(any) string { return "mask is not supported" },
+			}),
+			Check: func(body map[string]any) *Problem {
+				images, _ := body["images"].([]any)
+				for _, item := range images {
+					if entry, _ := item.(map[string]any); text(entry, "image_url", "") == "" {
+						return &Problem{Param: "images", Code: CodeValue, Message: "each image needs an image_url"}
+					}
+				}
+				if len(images) == 0 && body["image"] == nil && body["image[]"] == nil {
+					return &Problem{Param: "images", Code: CodeMissing, Message: "images is required"}
+				}
+				return minimaxLayout(body)
+			},
+			Image: minimaxH3Image, ImageReply: minimaxH3Reply,
 		},
 		{
 			Kind: KindVideoSubmit, Method: "POST", Path: "/v1/video_generation", Endpoint: scenario.EndpointVideos, AssetTTL: time.Hour,
@@ -249,9 +262,32 @@ func minimaxRatio(value any) string {
 	return ""
 }
 
+func minimaxH3Fields(extra ...Field) *Schema {
+	return &Schema{Fields: slices.Concat([]Field{
+		required(str("model")), required(between("prompt", String, 1, 32000)),
+		between("n", Integer, 1, 10), {Name: "size", Type: String, Check: minimaxSize},
+		{Name: "aspect_ratio", Type: String, Check: minimaxRatio}, enum("area", "1K", "2K", "4K"),
+		enum("output_format", "png", "jpeg", "jpg", "webp"), enum("response_format", "url", "b64_json"),
+		boolean("stream"), between("output_compression", Integer, 0, 100),
+	}, extra)}
+}
+
+// minimaxArea turns an area tier into pixels: 2K at 16:9 is 2720x1536.
+func minimaxArea(tier, ratio string) (int, int) {
+	w, h, _ := strings.Cut(ratio, ":")
+	width, errW := strconv.ParseFloat(w, 64)
+	height, errH := strconv.ParseFloat(h, 64)
+	if errW != nil || errH != nil {
+		width, height = 1, 1
+	}
+	edge, _ := frame(tier, "1:1")
+	side := func(scale float64) int { return int(math.Round(float64(edge)*math.Sqrt(scale)/32)) * 32 }
+	return side(width / height), side(height / width)
+}
+
 func minimaxLayout(body map[string]any) *Problem {
 	size, ratio := text(body, "size", "auto"), text(body, "aspect_ratio", "auto")
-	if size != "auto" && (ratio != "auto" || body["area"] != nil) {
+	if size != "auto" && (body["aspect_ratio"] != nil || body["area"] != nil) {
 		return &Problem{Param: "size", Code: CodeValue, Message: "size cannot be combined with aspect_ratio or area"}
 	}
 	if body["disable_prompt_enhanced"] == true && size == "auto" && ratio == "auto" {
@@ -271,7 +307,14 @@ func minimaxH3Image(body map[string]any) (ImageOrder, *Problem) {
 	if width, height, ok := parsePixels(text(body, "size", "auto")); ok {
 		order.Width, order.Height = width, height
 	} else {
-		order.Width, order.Height = frame(text(body, "area", "4K"), text(body, "aspect_ratio", "1:1"))
+		order.Width, order.Height = minimaxArea(text(body, "area", "4K"), text(body, "aspect_ratio", "auto"))
+	}
+	limit := 80000000
+	if order.Format == "png" {
+		limit = 20000000
+	}
+	if order.Delivery == DeliverBase64 && order.Count*order.Width*order.Height > limit {
+		return ImageOrder{}, &Problem{Param: "response_format", Code: CodeValue, Message: fmt.Sprintf("b64_json output is limited to %d pixels in total", limit)}
 	}
 	return order, nil
 }
