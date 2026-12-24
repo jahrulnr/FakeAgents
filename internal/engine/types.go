@@ -96,6 +96,7 @@ type ResponseFormat struct {
 type Request struct {
 	Provider string
 	Endpoint string
+	Dialect  string // provider dialect the request arrived through, or ""
 	Model    string
 	Stream   bool
 

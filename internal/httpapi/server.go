@@ -199,6 +199,7 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /_fakeagents/version", s.versionHandler)
 	mux.HandleFunc("GET /_fakeagents/scenarios", s.scenariosHandler)
 	mux.HandleFunc("GET /_fakeagents/config", s.configHandler)
+	mux.HandleFunc("GET /_fakeagents/dialects", s.dialectsHandler)
 	mux.HandleFunc("GET /_fakeagents/requests", s.requestsHandler)
 	mux.HandleFunc("GET /_fakeagents/sessions", s.sessionsHandler)
 	mux.HandleFunc("GET /_fakeagents/active", s.activeHandler)
@@ -246,6 +247,7 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/chat/completions", s.openai.ChatCompletions)
 	mux.HandleFunc("POST /api/v1/responses", s.openai.Responses)
 	mux.HandleFunc("POST /api/v1/messages", s.anthropic.OpenRouterMessages)
+	s.mountDialects(mux)
 	mux.HandleFunc("/", s.notFound)
 
 	var handler http.Handler = mux
@@ -255,6 +257,7 @@ func (s *Server) buildHandler() http.Handler {
 	handler = s.recoveryMiddleware(handler)
 	handler = s.corsMiddleware(handler)
 	handler = s.accessLogMiddleware(handler)
+	handler = s.dialectHostMiddleware(handler)
 	handler = s.basePathMiddleware(handler)
 	handler = s.requestIDMiddleware(handler)
 	return handler

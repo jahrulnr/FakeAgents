@@ -69,3 +69,12 @@ func Endpoints() []string {
 func ValidEndpoint(name string) bool {
 	return slices.Contains(Endpoints(), name)
 }
+
+// Dialects lists the provider dialects a scenario can match. The dialect
+// package owns their definitions; a test keeps the two in step.
+func Dialects() []string {
+	return []string{
+		"venice", "xai", "deepinfra", "nanogpt", "siliconflow", "byteplus", "aimlapi", "ppq",
+		"vercel", "kilo", "pollinations", "requesty", "electronhub", "aihubmix",
+	}
+}

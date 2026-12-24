@@ -500,6 +500,17 @@ type Providers struct {
 	OpenAI    OpenAI    `json:"openai" yaml:"openai"`
 	Anthropic Anthropic `json:"anthropic" yaml:"anthropic"`
 	ACP       ACP       `json:"acp" yaml:"acp"`
+	Dialects  Dialects  `json:"dialects" yaml:"dialects,omitempty"`
+}
+
+// Dialects configures the third-party media dialects under /dialects/.
+type Dialects struct {
+	// UnknownFields decides what happens to request fields the provider does
+	// not list: documented (default) rejects only where the provider says it
+	// does, reject always rejects, ignore never does.
+	UnknownFields string `json:"unknown_fields,omitempty" yaml:"unknown_fields,omitempty"`
+	// RouteByHost serves a dialect when the Host header is the provider's.
+	RouteByHost bool `json:"route_by_host,omitempty" yaml:"route_by_host,omitempty"`
 }
 
 // ACP configures the Agent Client Protocol (ACP) surface exposed by the
@@ -1262,6 +1273,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Providers.Anthropic.APIVersion == "" {
 		add("providers.anthropic.api_version must not be empty")
+	}
+	switch c.Providers.Dialects.UnknownFields {
+	case "", "documented", "reject", "ignore":
+	default:
+		add("providers.dialects.unknown_fields must be documented, reject, or ignore")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Providers.ACP.Permission)) {
 	case "", "never", "mutating", "always":

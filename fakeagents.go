@@ -49,6 +49,7 @@ type (
 	OpenAI           = config.OpenAI
 	Anthropic        = config.Anthropic
 	ACP              = config.ACP
+	Dialects         = config.Dialects
 	ValidationError  = config.ValidationError
 	Duration         = duration.Duration
 	DurationRange    = duration.Range

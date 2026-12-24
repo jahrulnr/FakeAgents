@@ -196,6 +196,9 @@ func (c *Compiled) matches(ctx *Context) bool {
 	if !matchList(m.Endpoints, ctx.Endpoint) {
 		return false
 	}
+	if !matchList(m.Dialects, ctx.Dialect) {
+		return false
+	}
 	if len(c.modelPatterns) > 0 {
 		matched := false
 		for _, pattern := range c.modelPatterns {
@@ -288,7 +291,7 @@ func (c *Compiled) matches(ctx *Context) bool {
 }
 
 func hasMatchCriteria(m Match) bool {
-	return len(m.Providers) > 0 || len(m.Endpoints) > 0 || len(m.Models) > 0 ||
+	return len(m.Providers) > 0 || len(m.Endpoints) > 0 || len(m.Dialects) > 0 || len(m.Models) > 0 ||
 		len(m.Roles) > 0 || m.Stream != nil || m.Thinking != nil || m.HasTools != nil ||
 		m.HasToolResults != nil || len(m.Headers) > 0 || len(m.HeaderRegex) > 0 ||
 		len(m.HeaderPresent) > 0 || len(m.JSONEquals) > 0 || len(m.JSONRegex) > 0 ||

@@ -35,6 +35,7 @@ All populated criteria must pass. Values inside a list are OR-ed.
 |---|---|---|
 | `providers` | `["openai","anthropic"]` | Provider |
 | `endpoints` | canonical endpoint names | Endpoint: `chat.completions`, `responses`, `messages`, `count_tokens`, `models`, `images.generations`, `images.edits`, `audio.speech`, `audio.transcriptions`, `acp.prompt`, `images`, `images.jobs`, `images.jobs.get`, `images.jobs.content`, `videos`, `videos.get`, `videos.content`, `audio.speech.jobs`, `audio.speech.jobs.get`, `audio.speech.jobs.content`, `embeddings`, `rerank`, `decisions`, `systemone`, `extractions` |
+| `dialects` | list | [Provider dialect](dialects.md) the request came through, such as `venice` |
 | `models` | glob list | Model ID; `*` and `?` supported |
 | `roles` | list | Last message role (`user`, `assistant`, `tool`) |
 | `stream` | bool | Streaming request |
@@ -216,7 +217,7 @@ Any field can override the preset. `retry_after` becomes a `Retry-After` header.
 
 ### Async media jobs
 
-`respond.job` scripts the lifecycle captured when an async image, video, or speech job is submitted. Match the submission endpoint (`images.jobs`, `videos`, or `audio.speech.jobs`); the same script then governs later polling and content reads.
+`respond.job` scripts the lifecycle captured when an async image, video, or speech job is submitted. Match the submission endpoint (`images.jobs`, `videos`, or `audio.speech.jobs`), including through a [provider dialect](dialects.md); the same script then governs later polling and content reads.
 
 ```json
 {

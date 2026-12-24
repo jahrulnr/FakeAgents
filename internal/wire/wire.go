@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/fakeagents/internal/apierr"
+	"github.com/jahrulnr/fakeagents/internal/dialect"
 	"github.com/jahrulnr/fakeagents/internal/httpx"
 	"github.com/jahrulnr/fakeagents/internal/ratelimit"
 )
@@ -22,6 +23,8 @@ type Options struct {
 	// Envelope selects the error body shape. Empty means the provider-native
 	// envelope (OpenAI for OpenAI-compatible routes, Anthropic for /v1/messages).
 	Envelope string
+	// Path is the request path. A mounted dialect renders its own error body.
+	Path string
 }
 
 // Error envelope names.
@@ -46,6 +49,9 @@ func DetectProvider(r *http.Request) string {
 		return apierr.ProviderOpenAI
 	}
 	path := r.URL.Path
+	if strings.HasPrefix(path, dialect.Prefix) {
+		return apierr.ProviderOpenAI
+	}
 	if strings.HasPrefix(path, "/v1/messages") {
 		return apierr.ProviderAnthropic
 	}
@@ -60,6 +66,9 @@ func DetectProvider(r *http.Request) string {
 
 // EndpointFromPath maps a request path to a canonical endpoint name.
 func EndpointFromPath(path string) string {
+	if provider, tail := dialect.FromPath(path); provider != nil {
+		return provider.Endpoint(tail)
+	}
 	switch {
 	case path == "/v1/images/generations":
 		return "images.generations"
@@ -149,6 +158,11 @@ func WriteError(w http.ResponseWriter, opts Options, apiErr *apierr.Error) {
 	if apiErr == nil {
 		apiErr = apierr.PresetOrGeneric(opts.Provider, "server_error")
 	}
+	provider, tail := dialect.FromPath(opts.Path)
+	var body any
+	if provider != nil {
+		body = provider.ErrorBody(dialect.ErrorAt{Path: tail, RequestID: opts.RequestID}, apiErr)
+	}
 	SetBaseHeaders(w, opts)
 	if apiErr.RetryAfter > 0 {
 		seconds := int64(apiErr.RetryAfter / time.Second)
@@ -166,6 +180,10 @@ func WriteError(w http.ResponseWriter, opts Options, apiErr *apierr.Error) {
 	status := apiErr.Status
 	if status == 0 {
 		status = http.StatusInternalServerError
+	}
+	if body != nil {
+		_ = httpx.WriteJSON(w, status, body)
+		return
 	}
 	envelope := opts.Envelope
 	if envelope == "" {
