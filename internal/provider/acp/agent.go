@@ -44,6 +44,9 @@ type Agent struct {
 	// models is the FAKEAGENTS_ACP_MODELS list the agent reports through
 	// the session's "model" config option; empty means no config options.
 	models []string
+	// effort is set when FAKEAGENTS_ACP_EFFORT is non-empty: the session
+	// then also offers a thought_level reasoning_effort option.
+	effort bool
 
 	conn *conn
 
@@ -69,7 +72,9 @@ type acpSession struct {
 	mode string
 	// model is the session's current model config option value; reported
 	// only — the simulated turns do not change with it.
-	model      string
+	model string
+	// effort is the session's reasoning_effort; default medium.
+	effort     string
 	allowRules map[string]bool // permission kind -> remembered always/never decisions
 	turn       chan struct{}   // one-slot turn gate
 	mcp        *mcpSession     // nil when the session has no MCP servers
@@ -110,6 +115,7 @@ func New(deps Deps) *Agent {
 		version:  deps.Version,
 		authFile: os.Getenv("FAKEAGENTS_ACP_AUTH_FILE"),
 		models:   models,
+		effort:   strings.TrimSpace(os.Getenv("FAKEAGENTS_ACP_EFFORT")) != "",
 		rooms:    make(map[string]*acpSession),
 		cancels:  make(map[string]context.CancelFunc),
 		requests: make(map[string]context.CancelFunc),
@@ -184,7 +190,7 @@ func (a *Agent) dispatch(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 	case methodSessionSetMode:
 		return a.onSessionSetMode(msg.Params)
 	case methodSessionSetConfigOption:
-		if len(a.models) == 0 {
+		if len(a.models) == 0 && !a.effort {
 			return nil, rpcErr(codeMethodNotFound, "method not implemented: "+msg.Method, nil)
 		}
 		return a.onSessionSetConfigOption(msg.Params)
@@ -353,6 +359,7 @@ func (a *Agent) onSessionNew(ctx context.Context, params json.RawMessage) (any, 
 		cwd:        p.Cwd,
 		dirs:       append([]string(nil), p.AdditionalDirectories...),
 		model:      model,
+		effort:     "medium",
 		allowRules: make(map[string]bool),
 		turn:       make(chan struct{}, 1),
 	}
@@ -360,8 +367,8 @@ func (a *Agent) onSessionNew(ctx context.Context, params json.RawMessage) (any, 
 		"sessionId": sess.id,
 		"modes":     sessionModes{CurrentModeID: modeDefault, AvailableModes: availableModes()},
 	}
-	if len(a.models) > 0 {
-		result["configOptions"] = a.configOptions(sess.model)
+	if opts := a.configOptions(sess); len(opts) > 0 {
+		result["configOptions"] = opts
 	}
 	if a.cfg.Providers.ACP.MCPEnabled() {
 		reports := a.connectFromSession(ctx, sess, p.MCPServers)
@@ -433,21 +440,39 @@ func (a *Agent) onSessionSetMode(params json.RawMessage) (any, *rpcError) {
 	return map[string]any{}, nil
 }
 
-// configOptions renders the session's one config option — the "model"
-// select FAKEAGENTS_ACP_MODELS populated — with current as its value.
-func (a *Agent) configOptions(current string) []any {
-	opts := make([]any, 0, len(a.models))
-	for _, m := range a.models {
-		opts = append(opts, map[string]any{"value": m, "name": m})
+// configOptions renders the session config options: the "model" select
+// FAKEAGENTS_ACP_MODELS populated, and reasoning_effort when
+// FAKEAGENTS_ACP_EFFORT is set.
+func (a *Agent) configOptions(sess *acpSession) []any {
+	var out []any
+	if len(a.models) > 0 {
+		opts := make([]any, 0, len(a.models))
+		for _, m := range a.models {
+			opts = append(opts, map[string]any{"value": m, "name": m})
+		}
+		out = append(out, map[string]any{
+			"id":           "model",
+			"name":         "Model",
+			"category":     "model",
+			"type":         "select",
+			"currentValue": sess.model,
+			"options":      opts,
+		})
 	}
-	return []any{map[string]any{
-		"id":           "model",
-		"name":         "Model",
-		"category":     "model",
-		"type":         "select",
-		"currentValue": current,
-		"options":      opts,
-	}}
+	if a.effort {
+		out = append(out, map[string]any{
+			"id":           "reasoning_effort",
+			"name":         "Reasoning effort",
+			"category":     "thought_level",
+			"type":         "select",
+			"currentValue": sess.effort,
+			"options": []any{
+				map[string]any{"value": "medium", "name": "Medium"},
+				map[string]any{"value": "xhigh", "name": "Extra High"},
+			},
+		})
+	}
+	return out
 }
 
 // onSessionSetConfigOption switches a session's model config option. Only
@@ -466,18 +491,34 @@ func (a *Agent) onSessionSetConfigOption(params json.RawMessage) (any, *rpcError
 	if notFound != nil {
 		return nil, notFound
 	}
-	if p.ConfigID != "model" {
-		return nil, rpcErr(codeInvalidParams, `unknown config option "`+p.ConfigID+`"`, nil)
-	}
-	model, ok := p.Value.(string)
-	if !ok || !slices.Contains(a.models, model) {
+	value, ok := p.Value.(string)
+	if !ok {
 		return nil, rpcErr(codeInvalidParams, "unknown model \""+fmt.Sprintf("%v", p.Value)+"\"", nil)
 	}
-	a.mu.Lock()
-	sess.model = model
-	a.mu.Unlock()
-	a.logger.Info("acp: session model set", "session", sess.id, "model", model)
-	return map[string]any{"configOptions": a.configOptions(model)}, nil
+	switch p.ConfigID {
+	case "model":
+		if !slices.Contains(a.models, value) {
+			return nil, rpcErr(codeInvalidParams, "unknown model \""+value+"\"", nil)
+		}
+		a.mu.Lock()
+		sess.model = value
+		a.mu.Unlock()
+		a.logger.Info("acp: session model set", "session", sess.id, "model", value)
+	case "reasoning_effort":
+		if !a.effort {
+			return nil, rpcErr(codeInvalidParams, `unknown config option "`+p.ConfigID+`"`, nil)
+		}
+		if value != "medium" && value != "xhigh" {
+			return nil, rpcErr(codeInvalidParams, "unknown reasoning_effort \""+value+"\"", nil)
+		}
+		a.mu.Lock()
+		sess.effort = value
+		a.mu.Unlock()
+		a.logger.Info("acp: session effort set", "session", sess.id, "effort", value)
+	default:
+		return nil, rpcErr(codeInvalidParams, `unknown config option "`+p.ConfigID+`"`, nil)
+	}
+	return map[string]any{"configOptions": a.configOptions(sess)}, nil
 }
 
 func (a *Agent) onSessionClose(params json.RawMessage) (any, *rpcError) {

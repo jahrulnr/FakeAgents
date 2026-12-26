@@ -817,6 +817,8 @@ Set `FAKEAGENTS_ACP_AUTH_FILE` to a file path in the agent's environment to make
 
 Set `FAKEAGENTS_ACP_MODELS` to a comma-separated list of model ids to make the ACP agent report them. `session/new` then returns one `configOptions` entry with `category: "model"` whose `currentValue` starts as the first id, and `session/set_config_option` with `configId: "model"` switches the session to another listed id. The choice is reported back only; the simulated turns do not change with it. Without the variable, the agent reports no models and no config options, as before.
 
+Set `FAKEAGENTS_ACP_EFFORT` to a non-empty value to also advertise a `reasoning_effort` option (`category: thought_level`) whose default is `medium` and which also offers `xhigh` named Extra High. `session/set_config_option` with `configId: "reasoning_effort"` switches it. Each prompt logs the session model and effort.
+
 ## Known limitations
 
 - No real inference; templates decide the content.

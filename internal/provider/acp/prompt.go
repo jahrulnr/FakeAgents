@@ -64,6 +64,10 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 	}()
 
 	text := flattenPrompt(params.Prompt)
+	a.mu.Lock()
+	model, effort := sess.model, sess.effort
+	a.mu.Unlock()
+	a.logger.Info("acp: prompt", "session", sess.id, "model", model, "effort", effort)
 	sess.history = append(sess.history, engine.Message{Role: engine.RoleUser, Content: text})
 	headers, turn, turnSet := metaOverrides(params.Meta)
 	pinned := ""
