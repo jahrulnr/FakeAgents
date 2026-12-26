@@ -24,6 +24,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/envelope"
 	"github.com/jahrulnr/fakeagents/internal/id"
 	"github.com/jahrulnr/fakeagents/internal/jsonschema"
+	"github.com/jahrulnr/fakeagents/internal/observe"
 	"github.com/jahrulnr/fakeagents/internal/scenario"
 	"github.com/jahrulnr/fakeagents/internal/session"
 	"github.com/jahrulnr/fakeagents/internal/template"
@@ -132,6 +133,9 @@ func (e *Engine) Generate(ctx context.Context, req *Request) (*Plan, error) {
 	}
 
 	compiled, scenarioName, scenarioErr := e.resolveScenario(req)
+	if trace := observe.From(ctx); trace != nil && scenarioName != "" {
+		trace.SetScenario(scenarioName)
+	}
 	if scenarioErr != nil {
 		return nil, scenarioErr
 	}

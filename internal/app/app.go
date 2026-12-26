@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 
 	"github.com/jahrulnr/fakeagents/internal/clock"
 	"github.com/jahrulnr/fakeagents/internal/config"
@@ -162,6 +163,20 @@ func New(cfg *config.Config, build httpapi.BuildInfo) (*App, error) {
 // Run starts the HTTP server and blocks until ctx is cancelled.
 func (a *App) Run(ctx context.Context) error {
 	return a.Server.Run(ctx)
+}
+
+// Serve serves listener until ctx is cancelled.
+func (a *App) Serve(ctx context.Context, listener net.Listener) error {
+	return a.Server.Serve(ctx, listener)
+}
+
+// Check validates cfg the same way the CLI validate command does.
+func Check(cfg *config.Config, build httpapi.BuildInfo) error {
+	application, err := New(cfg, build)
+	if err != nil {
+		return err
+	}
+	return application.Close()
 }
 
 // RunACP serves the Agent Client Protocol agent on in/out until the client

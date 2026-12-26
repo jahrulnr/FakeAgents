@@ -1,0 +1,28 @@
+{
+  "name": "fakeagents",
+  "version": "0.1.0",
+  "description": "Fake OpenAI, Anthropic, OpenRouter, and ACP upstream for testing AI apps without spending tokens.",
+  "author": {
+    "name": "jahrulnr",
+    "url": "https://github.com/jahrulnr"
+  },
+  "homepage": "https://github.com/jahrulnr/FakeAgents",
+  "repository": "https://github.com/jahrulnr/FakeAgents",
+  "license": "MIT",
+  "keywords": [
+    "testing",
+    "llm",
+    "openai",
+    "anthropic",
+    "acp",
+    "mcp-server"
+  ],
+  "mcpServers": {
+    "fakeagents": {
+      "command": "fakeagents",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

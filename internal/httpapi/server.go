@@ -146,6 +146,11 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return s.Serve(ctx, listener)
+}
+
+// Serve serves listener until ctx is cancelled.
+func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	scheme := "http"
 	if s.cfg.Server.TLS.Enabled() {
 		scheme = "https"
@@ -178,6 +183,7 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 	}()
 
+	var err error
 	if s.cfg.Server.TLS.Enabled() {
 		s.http.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 		err = s.http.ServeTLS(listener, s.cfg.Server.TLS.CertFile, s.cfg.Server.TLS.KeyFile)

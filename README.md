@@ -180,6 +180,23 @@ message = client.messages.create(
 print(message.content[0].text)
 ```
 
+## Use it from an AI agent
+
+This repository is also a plugin: an MCP server that starts, inspects, and stops simulators, and a skill that teaches an agent the full contract. Installing the plugin gives an agent both, so it never has to clone or read this repository.
+
+The plugin starts `fakeagents mcp`, so install the program first and make sure it is on `PATH`:
+
+```bash
+go install github.com/jahrulnr/fakeagents/cmd/fakeagents@latest
+```
+
+| Agent | Install |
+|---|---|
+| NusaShell | `nusashell plugin install https://github.com/jahrulnr/FakeAgents`, then `nusashell plugin enable fakeagents@direct` |
+| Claude Code | `claude plugin marketplace add jahrulnr/FakeAgents`, then `claude plugin install fakeagents@fakeagents` |
+| Codex | `codex plugin marketplace add jahrulnr/FakeAgents`, then `codex plugin add fakeagents@fakeagents` |
+| Any other MCP client | run `fakeagents mcp` as a stdio server; the skill is [skills/fakeagents/SKILL.md](skills/fakeagents/SKILL.md) |
+
 ## Supported surface
 
 | Surface | Method | Path | Streaming |
@@ -555,6 +572,7 @@ Full reference: [docs/configuration.md](docs/configuration.md). Schema: [docs/co
 flowchart TD
     Command[cmd/fakeagents] --> CLI[internal/cli: flags, env, init, validate, serve]
     CLI --> App[internal/app: dependency injection]
+    CLI --> MCP[internal/mcpserver: MCP tools for AI agents]
     App --> HTTP[internal/httpapi: routing, auth, CORS, rate limits, debug endpoints]
     App --> OpenAI[internal/provider/openai: Chat Completions, Responses, models]
     App --> Anthropic[internal/provider/anthropic: Messages, count_tokens, models]

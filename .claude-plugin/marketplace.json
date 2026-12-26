@@ -1,0 +1,16 @@
+{
+  "name": "fakeagents",
+  "description": "Fake OpenAI, Anthropic, OpenRouter, and ACP upstream for testing AI apps without spending tokens.",
+  "owner": {
+    "name": "jahrulnr",
+    "url": "https://github.com/jahrulnr"
+  },
+  "plugins": [
+    {
+      "name": "fakeagents",
+      "source": "./",
+      "description": "Fake OpenAI, Anthropic, OpenRouter, and ACP upstream for testing AI apps without spending tokens.",
+      "category": "development"
+    }
+  ]
+}

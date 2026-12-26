@@ -19,6 +19,7 @@ import (
 	"github.com/jahrulnr/fakeagents/internal/app"
 	"github.com/jahrulnr/fakeagents/internal/config"
 	"github.com/jahrulnr/fakeagents/internal/httpapi"
+	"github.com/jahrulnr/fakeagents/internal/mcpserver"
 	"github.com/jahrulnr/fakeagents/internal/scenario"
 	"github.com/jahrulnr/fakeagents/internal/version"
 )
@@ -31,6 +32,7 @@ Usage:
 Commands:
   serve        Start the API server (default)
   acp          Run an Agent Client Protocol agent on stdio
+  mcp          Serve the simulator to AI agents over MCP on stdio
   validate     Validate configuration and templates
   init         Write a starter configuration file
   scenarios    List configured scenarios and triggers
@@ -81,6 +83,8 @@ func Run(args []string) int {
 		return serve(args[1:])
 	case "acp":
 		return serveACP(args[1:])
+	case "mcp":
+		return serveMCP(args[1:])
 	case "validate":
 		return validate(args[1:])
 	case "init":
@@ -299,14 +303,26 @@ func validate(args []string) int {
 		fmt.Fprintf(os.Stderr, "fakeagents: %v\n", err)
 		return 2
 	}
-	application, err := app.New(cfg, buildInfo())
-	if err != nil {
+	if err := app.Check(cfg, buildInfo()); err != nil {
 		fmt.Fprintf(os.Stderr, "fakeagents: %v\n", err)
 		return 2
 	}
-	defer application.Close()
 	fmt.Printf("configuration OK: %d models, %d scenarios, %d required header rules\n",
 		len(cfg.Models), len(cfg.Scenarios), len(cfg.RequiredHeaders))
+	return 0
+}
+
+func serveMCP(args []string) int {
+	if len(args) > 0 {
+		fmt.Fprintf(os.Stderr, "fakeagents: mcp takes no arguments\n")
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := mcpserver.Run(ctx, buildInfo()); err != nil {
+		fmt.Fprintf(os.Stderr, "fakeagents: %v\n", err)
+		return 1
+	}
 	return 0
 }
 

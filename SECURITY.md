@@ -65,3 +65,7 @@ against a workspace you care about.
 If you find a vulnerability in FakeAgents itself, open a private security report
 with the repository maintainers rather than a public issue. Do not include
 credentials, tokens, or sensitive prompts in reports.
+
+## The MCP server
+
+`fakeagents mcp` lets an AI agent open local ports, read config files by absolute path, and read the recorded requests of a FakeAgents server. It runs no commands and calls no tools. Give it only to agents you would also let run `fakeagents serve`.
