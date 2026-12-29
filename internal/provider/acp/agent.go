@@ -47,6 +47,9 @@ type Agent struct {
 	// effort is set when FAKEAGENTS_ACP_EFFORT is non-empty: the session
 	// then also offers a thought_level reasoning_effort option.
 	effort bool
+	// dump is the FAKEAGENTS_ACP_DUMP path: every session/prompt's raw
+	// params append to it as one JSON line, for wire-level inspection.
+	dump string
 
 	conn *conn
 
@@ -116,6 +119,7 @@ func New(deps Deps) *Agent {
 		authFile: os.Getenv("FAKEAGENTS_ACP_AUTH_FILE"),
 		models:   models,
 		effort:   strings.TrimSpace(os.Getenv("FAKEAGENTS_ACP_EFFORT")) != "",
+		dump:     strings.TrimSpace(os.Getenv("FAKEAGENTS_ACP_DUMP")),
 		rooms:    make(map[string]*acpSession),
 		cancels:  make(map[string]context.CancelFunc),
 		requests: make(map[string]context.CancelFunc),

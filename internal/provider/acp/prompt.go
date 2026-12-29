@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,12 @@ import (
 // are appended to the session history before the next Generate. The loop is
 // bounded by providers.acp.max_turns and ends with max_turn_requests.
 func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) {
+	if a.dump != "" {
+		if f, err := os.OpenFile(a.dump, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.Write(append(msg.Params, '\n'))
+			_ = f.Close()
+		}
+	}
 	var params promptParams
 	if err := json.Unmarshal(msg.Params, &params); err != nil {
 		return nil, rpcErr(codeInvalidParams, "invalid session/prompt params: "+err.Error(), nil)
