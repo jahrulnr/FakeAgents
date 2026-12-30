@@ -743,7 +743,7 @@ Combine with a required-header rule scoped to `chat.completions` to prove the cl
 fakeagents acp -c config.yaml
 ```
 
-Implemented methods: `initialize`, `authenticate`, `logout`, `session/new`, `session/prompt`, `session/set_mode`, `session/close`, `session/delete`, plus the `session/cancel` and `$/cancel_request` notifications. Unknown methods return `-32601`; unknown sessions return `-32002`; prompts before `initialize` are rejected. `sessionCapabilities` advertises `close`, `delete`, and `additionalDirectories`.
+Implemented methods: `initialize`, `authenticate`, `auth/status` (with `FAKEAGENTS_ACP_AUTH_STATUS`), `logout`, `session/new`, `session/prompt`, `session/set_mode`, `session/close`, `session/delete`, plus the `session/cancel` and `$/cancel_request` notifications. Unknown methods return `-32601`; unknown sessions return `-32002`; prompts before `initialize` are rejected. `sessionCapabilities` advertises `close`, `delete`, and `additionalDirectories`.
 
 The client **must answer** agent→client requests (`session/request_permission`, `fs/*`, `terminal/*`) when it advertises the matching capabilities — the agent waits for each reply inside the turn, and a client that abandons them stalls the turn until it disconnects.
 
@@ -812,6 +812,12 @@ A tool call on an MCP tool:
 ### Sign-in simulation
 
 Set `FAKEAGENTS_ACP_AUTH_FILE` to a file path in the agent's environment to make the ACP agent require a sign-in. `initialize` then advertises two auth methods — `fake-login`, which signs in at once, and `fake-terminal`, a `type: "terminal"` method that is only advertised — and the `auth.logout` capability. `session/new` answers `-32000` (`authentication required`) while the file does not exist. `authenticate` with `fake-login` writes the file, and `logout` removes it. The file is the whole sign-in state, so it survives an agent restart and is shared by every agent process pointed at the same path. Without the variable, the agent needs no sign-in, as before.
+
+Three opt-in variations extend the simulation; all require `FAKEAGENTS_ACP_AUTH_FILE`:
+
+- `FAKEAGENTS_ACP_AUTH_STATUS=1` advertises `agentCapabilities.auth.status`, answers `auth/status` with `{"state": "authenticated"|"unauthenticated"}` from the file, and moves the `-32000` refusal from `session/new` to `session/prompt` — sessions open while signed out.
+- `FAKEAGENTS_ACP_AUTH_EMPTY=1` is the signed-out-Devin shape: no `auth.status` capability, `session/new` succeeds while signed out and lists no models, and `session/prompt` answers `-32000`.
+- `FAKEAGENTS_ACP_AUTH_DEVICE=1` adds a `chat-gpt-device-code` auth method when the client advertised elicitation `url` support. `authenticate` with it sends a sessionless `elicitation/create` — `mode: "url"`, `requestId` naming the authenticate request, url `https://example.test/device`, message `Enter code FAKE-1234` — waits for the client's accept, then holds `FAKEAGENTS_ACP_AUTH_DEVICE_DELAY` (a Go duration, default `3s`) before writing the auth file. A `$/cancel_request` during either wait ends the sign-in without writing.
 
 ### Model list
 

@@ -50,6 +50,12 @@ type Agent struct {
 	// dump is the FAKEAGENTS_ACP_DUMP path: every session/prompt's raw
 	// params append to it as one JSON line, for wire-level inspection.
 	dump string
+	// The auth* fields extend the FAKEAGENTS_ACP_AUTH_FILE simulation; all
+	// are inert without it.
+	authStatus  bool          // FAKEAGENTS_ACP_AUTH_STATUS=1: auth/status answers the file state, sessions open signed out
+	authDevice  bool          // FAKEAGENTS_ACP_AUTH_DEVICE=1: chat-gpt-device-code runs the elicitation sign-in
+	authEmpty   bool          // FAKEAGENTS_ACP_AUTH_EMPTY=1: no auth.status, sessions open signed out with no models
+	deviceDelay time.Duration // FAKEAGENTS_ACP_AUTH_DEVICE_DELAY, default 3s
 
 	conn *conn
 
@@ -109,6 +115,14 @@ func New(deps Deps) *Agent {
 			models = append(models, m)
 		}
 	}
+	authFile := os.Getenv("FAKEAGENTS_ACP_AUTH_FILE")
+	sim := authFile != ""
+	deviceDelay := 3 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("FAKEAGENTS_ACP_AUTH_DEVICE_DELAY")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			deviceDelay = d
+		}
+	}
 	return &Agent{
 		cfg:      deps.Config,
 		engine:   deps.Engine,
@@ -116,10 +130,16 @@ func New(deps Deps) *Agent {
 		ids:      ids,
 		logger:   logger,
 		version:  deps.Version,
-		authFile: os.Getenv("FAKEAGENTS_ACP_AUTH_FILE"),
+		authFile: authFile,
 		models:   models,
 		effort:   strings.TrimSpace(os.Getenv("FAKEAGENTS_ACP_EFFORT")) != "",
 		dump:     strings.TrimSpace(os.Getenv("FAKEAGENTS_ACP_DUMP")),
+
+		authStatus:  sim && os.Getenv("FAKEAGENTS_ACP_AUTH_STATUS") == "1",
+		authDevice:  sim && os.Getenv("FAKEAGENTS_ACP_AUTH_DEVICE") == "1",
+		authEmpty:   sim && os.Getenv("FAKEAGENTS_ACP_AUTH_EMPTY") == "1",
+		deviceDelay: deviceDelay,
+
 		rooms:    make(map[string]*acpSession),
 		cancels:  make(map[string]context.CancelFunc),
 		requests: make(map[string]context.CancelFunc),
@@ -181,7 +201,12 @@ func (a *Agent) dispatch(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 			// No authentication is configured; probing clients get a no-op success.
 			return nil, nil
 		}
-		return a.onAuthenticate(msg.Params)
+		return a.onAuthenticate(ctx, msg)
+	case methodAuthStatus:
+		if !a.authStatus {
+			return nil, rpcErr(codeMethodNotFound, "method not implemented: "+msg.Method, nil)
+		}
+		return a.onAuthStatus()
 	case methodLogout:
 		if a.authFile == "" {
 			return nil, nil
@@ -217,9 +242,20 @@ func (a *Agent) notify(_ context.Context, msg *rpcMessage) {
 		}
 	case methodCancelRequest:
 		var params cancelRequestParams
-		if err := json.Unmarshal(msg.Params, &params); err == nil && len(params.ID) > 0 {
+		if err := json.Unmarshal(msg.Params, &params); err == nil {
+			// The spec sends requestId; "id" stays for older clients.
+			keys := []json.RawMessage{params.RequestID, params.ID}
+			var cancel context.CancelFunc
 			a.mu.Lock()
-			cancel := a.requests[string(params.ID)]
+			for _, key := range keys {
+				if len(key) == 0 {
+					continue
+				}
+				if c := a.requests[string(key)]; c != nil {
+					cancel = c
+					break
+				}
+			}
 			a.mu.Unlock()
 			if cancel != nil {
 				cancel()
@@ -250,10 +286,15 @@ func (a *Agent) onInitialize(params json.RawMessage) (any, *rpcError) {
 	}
 	a.mu.Lock()
 	a.inited = true
+	elicitURL := false
+	if raw, ok := p.ClientCapabilities.Elicitation["url"]; ok && string(raw) != "null" {
+		elicitURL = true
+	}
 	a.client = clientCaps{
-		fsRead:  p.ClientCapabilities.FS.ReadTextFile,
-		fsWrite: p.ClientCapabilities.FS.WriteTextFile,
-		term:    p.ClientCapabilities.Terminal,
+		fsRead:    p.ClientCapabilities.FS.ReadTextFile,
+		fsWrite:   p.ClientCapabilities.FS.WriteTextFile,
+		term:      p.ClientCapabilities.Terminal,
+		elicitURL: elicitURL,
 	}
 	a.mu.Unlock()
 	title := a.cfg.Providers.ACP.Title
@@ -283,6 +324,15 @@ func (a *Agent) onInitialize(params json.RawMessage) (any, *rpcError) {
 				"args":        []string{"--fake-terminal-login"},
 			},
 		}
+		if a.authStatus {
+			authCaps["status"] = map[string]any{}
+		}
+		if a.authDevice && elicitURL {
+			authMethods = append(authMethods, map[string]any{
+				"id":   "chat-gpt-device-code",
+				"name": "Fake device code",
+			})
+		}
 	}
 	return map[string]any{
 		"protocolVersion": protocolVersion,
@@ -309,13 +359,17 @@ func (a *Agent) onInitialize(params json.RawMessage) (any, *rpcError) {
 // onAuthenticate answers the simulated sign-in. Only reachable when
 // FAKEAGENTS_ACP_AUTH_FILE configured the agent; fake-login writes the auth
 // file and fake-terminal is advertised but refused, as a real terminal
-// method would be to a non-interactive caller.
-func (a *Agent) onAuthenticate(params json.RawMessage) (any, *rpcError) {
+// method would be to a non-interactive caller. chat-gpt-device-code runs
+// the FAKEAGENTS_ACP_AUTH_DEVICE elicitation flow instead.
+func (a *Agent) onAuthenticate(ctx context.Context, msg *rpcMessage) (any, *rpcError) {
 	var p struct {
 		MethodID string `json:"methodId"`
 	}
-	if err := json.Unmarshal(params, &p); err != nil {
+	if err := json.Unmarshal(msg.Params, &p); err != nil {
 		return nil, rpcErr(codeInvalidParams, "invalid authenticate params: "+err.Error(), nil)
+	}
+	if p.MethodID == "chat-gpt-device-code" && a.authDevice && a.capabilities().elicitURL {
+		return a.onDeviceSignIn(ctx, msg)
 	}
 	switch p.MethodID {
 	case "fake-login":
@@ -328,6 +382,72 @@ func (a *Agent) onAuthenticate(params json.RawMessage) (any, *rpcError) {
 	default:
 		return nil, rpcErr(codeInvalidParams, `unknown auth method "`+p.MethodID+`"`, nil)
 	}
+}
+
+// onAuthStatus answers auth/status with the file's current state; only
+// reachable when FAKEAGENTS_ACP_AUTH_STATUS advertised the capability.
+func (a *Agent) onAuthStatus() (any, *rpcError) {
+	if a.signedOut() {
+		return map[string]any{"state": "unauthenticated"}, nil
+	}
+	return map[string]any{"state": "authenticated"}, nil
+}
+
+// signedOut reports the simulated sign-in state: the auth file is the
+// whole state shared by every agent process, so a missing file means
+// signed out.
+func (a *Agent) signedOut() bool {
+	if a.authFile == "" {
+		return false
+	}
+	_, err := os.Stat(a.authFile)
+	return err != nil
+}
+
+// onDeviceSignIn runs the FAKEAGENTS_ACP_AUTH_DEVICE sign-in: a sessionless
+// url elicitation tied to this authenticate request hands the owner the
+// device page, the accept is awaited, then deviceDelay passes before the
+// auth file is written — a $/cancel_request during either wait ends it
+// unsigned.
+func (a *Agent) onDeviceSignIn(ctx context.Context, msg *rpcMessage) (any, *rpcError) {
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reqKey := string(msg.ID)
+	a.mu.Lock()
+	a.requests[reqKey] = cancel
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.requests, reqKey)
+		a.mu.Unlock()
+	}()
+
+	var answer struct {
+		Action string `json:"action"`
+	}
+	if err := a.conn.call(callCtx, methodElicitationCreate, map[string]any{
+		"mode":          "url",
+		"requestId":     msg.ID,
+		"elicitationId": "fake-device",
+		"url":           "https://example.test/device",
+		"message":       "Enter code FAKE-1234",
+	}, &answer); err != nil {
+		return nil, err
+	}
+	if answer.Action != "accept" {
+		return nil, rpcErr(codeCancelled, "device sign-in was not accepted", nil)
+	}
+	timer := time.NewTimer(a.deviceDelay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-callCtx.Done():
+		return nil, rpcErr(codeCancelled, "request cancelled", nil)
+	}
+	if err := os.WriteFile(a.authFile, []byte("signed-in\n"), 0o600); err != nil {
+		return nil, rpcErr(codeInternalError, "could not write the auth file: "+err.Error(), nil)
+	}
+	return nil, nil
 }
 
 // onLogout ends the simulated sign-in by removing the auth file; a missing
@@ -347,9 +467,11 @@ func (a *Agent) onSessionNew(ctx context.Context, params json.RawMessage) (any, 
 	if p.Cwd == "" {
 		return nil, rpcErr(codeInvalidParams, "session/new requires cwd", nil)
 	}
-	if a.authFile != "" {
+	if a.authFile != "" && !a.authStatus && !a.authEmpty {
 		// The file is checked on every session/new so a sign-in or
 		// sign-out by another process is seen without an agent restart.
+		// The AUTH_STATUS and AUTH_EMPTY simulations instead let the
+		// session open signed out — the refusal then moves to session/prompt.
 		if _, err := os.Stat(a.authFile); err != nil {
 			return nil, rpcErr(codeAuthRequired, "authentication required", nil)
 		}
@@ -449,7 +571,7 @@ func (a *Agent) onSessionSetMode(params json.RawMessage) (any, *rpcError) {
 // FAKEAGENTS_ACP_EFFORT is set.
 func (a *Agent) configOptions(sess *acpSession) []any {
 	var out []any
-	if len(a.models) > 0 {
+	if len(a.models) > 0 && !(a.authEmpty && a.signedOut()) {
 		opts := make([]any, 0, len(a.models))
 		for _, m := range a.models {
 			opts = append(opts, map[string]any{"value": m, "name": m})

@@ -24,6 +24,7 @@ const (
 const (
 	methodInitialize             = "initialize"
 	methodAuthenticate           = "authenticate"
+	methodAuthStatus             = "auth/status"
 	methodLogout                 = "logout"
 	methodSessionNew             = "session/new"
 	methodSessionPrompt          = "session/prompt"
@@ -42,6 +43,7 @@ const (
 	methodTermWait               = "terminal/wait_for_exit"
 	methodTermRelease            = "terminal/release"
 	methodTermKill               = "terminal/kill"
+	methodElicitationCreate      = "elicitation/create"
 )
 
 // Protocol version this agent implements.
@@ -184,9 +186,10 @@ type fsCapabilities struct {
 type initializeParams struct {
 	ProtocolVersion    int `json:"protocolVersion"`
 	ClientCapabilities struct {
-		FS       fsCapabilities   `json:"fs"`
-		Terminal bool             `json:"terminal"`
-		Session  *json.RawMessage `json:"session"`
+		FS          fsCapabilities             `json:"fs"`
+		Terminal    bool                       `json:"terminal"`
+		Session     *json.RawMessage           `json:"session"`
+		Elicitation map[string]json.RawMessage `json:"elicitation"`
 	} `json:"clientCapabilities"`
 	ClientInfo *implementation `json:"clientInfo"`
 	Meta       map[string]any  `json:"_meta"`
@@ -194,9 +197,10 @@ type initializeParams struct {
 
 // clientCaps records the client abilities that gate agent-side calls.
 type clientCaps struct {
-	fsRead  bool
-	fsWrite bool
-	term    bool
+	fsRead    bool
+	fsWrite   bool
+	term      bool
+	elicitURL bool // the client advertised elicitation url mode
 }
 
 // sessionNewParams is the client's session/new request.
@@ -240,9 +244,12 @@ type setModeParams struct {
 	ModeID    string `json:"modeId"`
 }
 
-// cancelRequestParams is the $/cancel_request notification payload.
+// cancelRequestParams is the $/cancel_request notification payload. The
+// spec names the cancelled request "requestId"; some clients still send
+// "id", so both decode.
 type cancelRequestParams struct {
-	ID json.RawMessage `json:"id"`
+	ID        json.RawMessage `json:"id"`
+	RequestID json.RawMessage `json:"requestId"`
 }
 
 // sessionUpdate is the params of a session/update notification.

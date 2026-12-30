@@ -36,6 +36,11 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 	if notFound != nil {
 		return nil, notFound
 	}
+	if (a.authStatus || a.authEmpty) && a.signedOut() {
+		// The open-session simulations move the sign-in refusal here: a
+		// session exists, but a signed-out agent refuses the turn itself.
+		return nil, rpcErr(codeAuthRequired, "authentication required", nil)
+	}
 
 	// Register under the request id before the turn gate so $/cancel_request
 	// can kill a prompt that is still queued behind an in-flight turn.
