@@ -117,6 +117,17 @@ func New(deps Deps) *Engine {
 // Config exposes the immutable configuration used by the engine.
 func (e *Engine) Config() *config.Config { return e.cfg }
 
+// Continue moves a session's turn counter on to turns, for a conversation that
+// began in another process. A counter that is already there stays.
+func (e *Engine) Continue(key string, turns int) {
+	if e.sessions == nil {
+		return
+	}
+	for e.sessions.Peek(key).Turn < turns {
+		e.sessions.Next(key)
+	}
+}
+
 // Generate produces a plan or a provider-native error.
 func (e *Engine) Generate(ctx context.Context, req *Request) (*Plan, error) {
 	if err := ctx.Err(); err != nil {

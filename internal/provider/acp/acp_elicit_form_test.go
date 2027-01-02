@@ -132,7 +132,7 @@ func TestACPElicitFormActions(t *testing.T) {
 				t.Fatalf("elicitation params: %v", err)
 			}
 			if want := wantElicitParams(t, sid); !reflect.DeepEqual(got, want) {
-				t.Fatalf("elicitation params = %s, want %s", req.Params, mustJSON(t, want))
+				t.Fatalf("elicitation params = %s, want %s", req.Params, mustJSON(want))
 			}
 
 			var res *rpc
@@ -160,15 +160,6 @@ func TestACPElicitFormActions(t *testing.T) {
 			}
 		})
 	}
-}
-
-func mustJSON(t *testing.T, v any) string {
-	t.Helper()
-	data, err := json.Marshal(v)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	return string(data)
 }
 
 // Enabled: the elicitation is per prompt — a second prompt elicits again.

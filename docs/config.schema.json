@@ -1480,8 +1480,130 @@
           "type": "integer",
           "minimum": 0
         },
+        "cancel_delay": {
+          "$ref": "#/$defs/duration"
+        },
+        "kind_overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "read",
+              "edit",
+              "delete",
+              "move",
+              "search",
+              "execute",
+              "think",
+              "fetch",
+              "switch_mode",
+              "other"
+            ]
+          }
+        },
         "mcp": {
           "$ref": "#/$defs/acpMCP"
+        },
+        "sessions": {
+          "$ref": "#/$defs/acpSessions"
+        }
+      }
+    },
+    "acpSessions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "list": {
+          "type": "boolean"
+        },
+        "load": {
+          "type": "boolean"
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "order": {
+          "type": "string",
+          "enum": [
+            "newest",
+            "oldest",
+            "shuffled"
+          ]
+        },
+        "cwd_filter": {
+          "type": "string",
+          "enum": [
+            "exact",
+            "late",
+            "ignore",
+            "required"
+          ]
+        },
+        "empty_pages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "list_delay": {
+          "$ref": "#/$defs/duration"
+        },
+        "replay": {
+          "type": "string",
+          "enum": [
+            "before",
+            "after"
+          ]
+        },
+        "replay_delay": {
+          "$ref": "#/$defs/duration"
+        },
+        "replay_limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replay_disconnect": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "strict_cwd": {
+          "type": "boolean"
+        },
+        "errors": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "list": {
+              "type": "string"
+            },
+            "load": {
+              "type": "string"
+            },
+            "resume": {
+              "type": "string"
+            },
+            "read": {
+              "type": "string"
+            }
+          }
+        },
+        "finish_after_disconnect": {
+          "type": "boolean"
         }
       }
     },

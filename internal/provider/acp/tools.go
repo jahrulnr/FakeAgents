@@ -237,7 +237,7 @@ func (a *Agent) requestPermission(ctx context.Context, emit *emitter, call engin
 // execute runs the simulated tool: delegate to client capabilities when
 // possible, else fabricate a deterministic result.
 func (a *Agent) execute(ctx context.Context, emit *emitter, call engine.ToolCall, kind string, arguments map[string]any) (string, bool) {
-	if a.cfg.Providers.ACP.ClientToolsEnabled() {
+	if a.cfg.Providers.ACP.ClientToolsEnabled() && !a.conn.gone() {
 		if text, failed, handled := a.executeViaClient(ctx, emit, call, kind, arguments); handled {
 			return text, failed
 		}

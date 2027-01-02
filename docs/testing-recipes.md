@@ -347,6 +347,40 @@ message. The terminal update carries the server's text and
 `"type": "http"` with a `url` (and `headers`) to exercise the streamable-HTTP
 transport instead.
 
+## ACP sessions that outlive the client
+
+This is for a client that imports an agent's old sessions, or catches up on work it missed. Give the agent a folder and a turn that takes a while:
+
+```yaml
+# keep.yaml
+providers:
+  acp:
+    permission: never
+    sessions:
+      dir: ./sessions
+      finish_after_disconnect: true
+scenarios:
+  - name: long-work
+    respond:
+      latency: {time_to_first_token: 2s}
+      steps:
+        - text: I'll run the tests first.
+          tool_calls:
+            - {name: run_command, arguments: {command: npm test}}
+        - text: Then I'll fix the total.
+          tool_calls:
+            - {name: run_command, arguments: {command: npm run fix}}
+        - text: All tests pass now.
+```
+
+1. Register `fakeagents acp -c keep.yaml` in the client and send `[[fakeagents:long-work]] fix the rounding`.
+2. Kill the client once the first tool call shows, for example with `kill -9`. The agent goes on, writes the rest to `./sessions`, and ends.
+3. Start the client again. `session/list` names the session, and `session/load` replays all three steps.
+
+To drop the connection instead of killing the client, add `stream: {abort_after_chunks: 3}` to a step: the agent closes its output and still finishes. To see how the client copes with a less tidy agent, add one habit at a time under `sessions`, such as `replay: after`, `empty_pages: 1`, `generated: 3000` with `list_delay: 1s`, or `errors: {load: "the session is locked"}`.
+
+An agent that lives in the client's own process group, container, or service can still be killed with it. Then the record stops where the agent did.
+
 ## Steering, queued messages, and two rooms
 
 Start a slow first turn in the background, then send a second request in the same room while the first stream is still open. The built-in `steering` scenario advances through a stateful sequence.

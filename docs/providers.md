@@ -743,7 +743,7 @@ Combine with a required-header rule scoped to `chat.completions` to prove the cl
 fakeagents acp -c config.yaml
 ```
 
-Implemented methods: `initialize`, `authenticate`, `auth/status` (with `FAKEAGENTS_ACP_AUTH_STATUS`), `logout`, `session/new`, `session/prompt`, `session/set_mode`, `session/close`, `session/delete`, plus the `session/cancel` and `$/cancel_request` notifications. Unknown methods return `-32601`; unknown sessions return `-32002`; prompts before `initialize` are rejected. `sessionCapabilities` advertises `close`, `delete`, and `additionalDirectories`.
+Implemented methods: `initialize`, `authenticate`, `auth/status` (with `FAKEAGENTS_ACP_AUTH_STATUS`), `logout`, `session/new`, `session/prompt`, `session/set_mode`, `session/close`, `session/delete`, and with [kept sessions](#kept-sessions) `session/list`, `session/load`, `session/resume`, and `_session/read`, plus the `session/cancel` and `$/cancel_request` notifications. Unknown methods return `-32601`; unknown sessions return `-32002`; prompts before `initialize` are rejected. `sessionCapabilities` advertises `close`, `delete`, and `additionalDirectories`.
 
 The client **must answer** agent→client requests (`session/request_permission`, `fs/*`, `terminal/*`) when it advertises the matching capabilities — the agent waits for each reply inside the turn, and a client that abandons them stalls the turn until it disconnects.
 
@@ -768,6 +768,34 @@ Turn lifecycle inside one `session/prompt`:
 Scenario selection mirrors the HTTP controls: `_meta.fakeagents.scenario` and `.step` on `session/prompt` map to the `X-FakeAgents-Scenario`/`X-FakeAgents-Step` override headers, and `_meta.fakeagents.turn` pins the engine turn counter. `fail_after_chunks` returns the scenario error as a JSON-RPC error; `abort_after_chunks` closes the connection, simulating a transport abort. Prompt responses carry simulation metadata under `_meta.fakeagents` (scenario, model, turn, step, token usage).
 
 Errors map HTTP-style failures into the JSON-RPC envelope with the original status preserved in `error.data` (e.g. a `billing` scenario surfaces as `-32602` with `data.status: 429`).
+
+### Kept sessions
+
+[`providers.acp.sessions`](configuration.md#providersacpsessions-kept-sessions) makes the agent keep its sessions and give them back. It is off by default.
+
+| Method | Advertised as | Answer |
+|---|---|---|
+| `session/list` | `sessionCapabilities.list` | One page of `sessions` with `sessionId`, `cwd`, `title`, `updatedAt`, and `additionalDirectories`, and a `nextCursor` when there are more. Takes `cwd` and `cursor`; a cursor the agent did not make is `-32602`. |
+| `session/load` | `loadSession` | Replays the history as `session/update` notifications, then answers like `session/new` without a `sessionId`. |
+| `session/resume` | `sessionCapabilities.resume` | The same without the replay. |
+| `_session/read` | `_meta.sessionRead.supported` on the `initialize` result | Replays the history without opening the session, as the Claude and Codex ACP adapters do. |
+
+A session is written down with its first prompt, so one that was only opened is never listed. Its title is the start of that prompt, and the agent announces it once with `session_info_update` after the first turn. `session/load` and `session/resume` take `cwd`, `mcpServers`, and `additionalDirectories` from the request, and restore the mode, the config options, and the turn counter. They refuse a session with a turn in progress with `-32600`. `session/delete` removes the record; `session/close` keeps it.
+
+The replay has what the user sent, block by block, whole agent messages and thoughts, and each tool call with its final status and content. Usage and mode changes are not replayed. Updates are written as they happen: a turn that is cut leaves a tool call without a result, and a message that never ended is missing when the agent was killed.
+
+`_session/read` takes `replayFrom: {"type": "start"}` or `{"type": "cursor", "cursorId": "…"}` and an optional `cwd`. A client that declared `clientCapabilities.session.cursors` gets a `cursor_update` after the replay and the same `cursorId` in the response; reading from it sends only what is new. A history that was rewritten before the cursor is `-32602` with `data.reason: "invalid_cursor"`, and a session that is open on the same connection `-32600` with `session_already_open`. FakeAgents has no subagents, so it refuses `filters` and `subagentSessionId`.
+
+Each session is a JSON Lines file, `<dir>/<sessionId>.jsonl`. Write one yourself to start from any history, including updates FakeAgents never sends on its own, such as a `plan`:
+
+```json
+{"type":"session","sessionId":"old-1","cwd":"/work/shop","title":"Fix the rounding","updatedAt":"2026-12-30T09:00:00Z"}
+{"type":"update","update":{"sessionUpdate":"user_message_chunk","messageId":"u1","content":{"type":"text","text":"Why does the total round wrong?"}}}
+{"type":"update","update":{"sessionUpdate":"plan","entries":[{"content":"Read the cart","priority":"high","status":"completed"}]}}
+{"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":"a1","content":{"type":"text","text":"Prices are added as floats."}}}
+```
+
+Only `sessionId` and `cwd` are required. The id is the file name. `updatedAt` counts until a dated update (`"at"`) follows, and a file with neither shows when it was last changed. A last line that was cut is ignored, as after a killed agent. Any other line that cannot be read makes the session fail to open with `-32603` and `data.reason: "history_read_failed"`, while it stays in the list.
 
 ### MCP servers
 
