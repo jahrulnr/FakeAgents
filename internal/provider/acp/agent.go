@@ -56,6 +56,15 @@ type Agent struct {
 	authDevice  bool          // FAKEAGENTS_ACP_AUTH_DEVICE=1: chat-gpt-device-code runs the elicitation sign-in
 	authEmpty   bool          // FAKEAGENTS_ACP_AUTH_EMPTY=1: no auth.status, sessions open signed out with no models
 	deviceDelay time.Duration // FAKEAGENTS_ACP_AUTH_DEVICE_DELAY, default 3s
+	// authPromptDelay is FAKEAGENTS_ACP_AUTH_PROMPT_DELAY: session/prompt
+	// waits this long before the sign-in refusal check, so a test can flip
+	// the auth file while a turn is in flight.
+	authPromptDelay time.Duration
+	// elicitForm is FAKEAGENTS_ACP_ELICIT_FORM=1: every session/prompt runs
+	// one in-session form elicitation and reports the client's answer as
+	// the turn's text — the fixture a client-driven question flow
+	// exercises end to end.
+	elicitForm bool
 
 	conn *conn
 
@@ -123,6 +132,12 @@ func New(deps Deps) *Agent {
 			deviceDelay = d
 		}
 	}
+	var promptDelay time.Duration
+	if raw := strings.TrimSpace(os.Getenv("FAKEAGENTS_ACP_AUTH_PROMPT_DELAY")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			promptDelay = d
+		}
+	}
 	return &Agent{
 		cfg:      deps.Config,
 		engine:   deps.Engine,
@@ -139,6 +154,10 @@ func New(deps Deps) *Agent {
 		authDevice:  sim && os.Getenv("FAKEAGENTS_ACP_AUTH_DEVICE") == "1",
 		authEmpty:   sim && os.Getenv("FAKEAGENTS_ACP_AUTH_EMPTY") == "1",
 		deviceDelay: deviceDelay,
+
+		authPromptDelay: promptDelay,
+
+		elicitForm: os.Getenv("FAKEAGENTS_ACP_ELICIT_FORM") == "1",
 
 		rooms:    make(map[string]*acpSession),
 		cancels:  make(map[string]context.CancelFunc),

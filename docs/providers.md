@@ -818,12 +818,32 @@ Three opt-in variations extend the simulation; all require `FAKEAGENTS_ACP_AUTH_
 - `FAKEAGENTS_ACP_AUTH_STATUS=1` advertises `agentCapabilities.auth.status`, answers `auth/status` with `{"state": "authenticated"|"unauthenticated"}` from the file, and moves the `-32000` refusal from `session/new` to `session/prompt` — sessions open while signed out.
 - `FAKEAGENTS_ACP_AUTH_EMPTY=1` is the signed-out-Devin shape: no `auth.status` capability, `session/new` succeeds while signed out and lists no models, and `session/prompt` answers `-32000`.
 - `FAKEAGENTS_ACP_AUTH_DEVICE=1` adds a `chat-gpt-device-code` auth method when the client advertised elicitation `url` support. `authenticate` with it sends a sessionless `elicitation/create` — `mode: "url"`, `requestId` naming the authenticate request, url `https://example.test/device`, message `Enter code FAKE-1234` — waits for the client's accept, then holds `FAKEAGENTS_ACP_AUTH_DEVICE_DELAY` (a Go duration, default `3s`) before writing the auth file. A `$/cancel_request` during either wait ends the sign-in without writing.
+- `FAKEAGENTS_ACP_AUTH_PROMPT_DELAY` (a Go duration, unset by default) makes `session/prompt` wait that long before the sign-in refusal check, so a test can flip the auth file while a turn is in flight.
 
 ### Model list
 
 Set `FAKEAGENTS_ACP_MODELS` to a comma-separated list of model ids to make the ACP agent report them. `session/new` then returns one `configOptions` entry with `category: "model"` whose `currentValue` starts as the first id, and `session/set_config_option` with `configId: "model"` switches the session to another listed id. The choice is reported back only; the simulated turns do not change with it. Without the variable, the agent reports no models and no config options, as before.
 
 Set `FAKEAGENTS_ACP_EFFORT` to a non-empty value to also advertise a `reasoning_effort` option (`category: thought_level`) whose default is `medium` and which also offers `xhigh` named Extra High. `session/set_config_option` with `configId: "reasoning_effort"` switches it. Each prompt logs the session model and effort.
+
+### Form elicitation fixture
+
+Set `FAKEAGENTS_ACP_ELICIT_FORM=1` to make every `session/prompt` run one in-session form elicitation before answering — the fixture a client-driven question flow exercises end to end. After the user message joins the session history the agent sends `elicitation/create` with exactly:
+
+```json
+{
+  "sessionId": "<the session's id>",
+  "mode": "form",
+  "message": "Choose a value.",
+  "requestedSchema": {
+    "type": "object",
+    "properties": {"value": {"type": "string"}},
+    "required": ["value"]
+  }
+}
+```
+
+The agent awaits the client's real answer without blocking the JSON-RPC reader — `accept`, `decline`, and `cancel` results all complete — then emits one `agent_message_chunk` whose text is `elicitation answer: ` followed by the serialized answer JSON, records it as the assistant reply, and finishes the turn with `stopReason: "end_turn"`. The elicitation runs once per prompt, so a second `session/prompt` elicits again. `session/cancel` and `$/cancel_request` during the wait end the turn with `stopReason: "cancelled"`. A client that answers `elicitation/create` with a JSON-RPC error fails the prompt with that error. Without the variable the engine path runs unchanged and no elicitation is sent.
 
 ## Known limitations
 

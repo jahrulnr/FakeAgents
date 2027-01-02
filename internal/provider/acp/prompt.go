@@ -36,10 +36,15 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 	if notFound != nil {
 		return nil, notFound
 	}
-	if (a.authStatus || a.authEmpty) && a.signedOut() {
-		// The open-session simulations move the sign-in refusal here: a
-		// session exists, but a signed-out agent refuses the turn itself.
-		return nil, rpcErr(codeAuthRequired, "authentication required", nil)
+	if a.authStatus || a.authEmpty {
+		if a.authPromptDelay > 0 && a.clock.Sleep(ctx, a.authPromptDelay) != nil {
+			return cancelResult(), nil
+		}
+		if a.signedOut() {
+			// The open-session simulations move the sign-in refusal here: a
+			// session exists, but a signed-out agent refuses the turn itself.
+			return nil, rpcErr(codeAuthRequired, "authentication required", nil)
+		}
 	}
 
 	// Register under the request id before the turn gate so $/cancel_request
@@ -81,6 +86,9 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 	a.mu.Unlock()
 	a.logger.Info("acp: prompt", "session", sess.id, "model", model, "effort", effort)
 	sess.history = append(sess.history, engine.Message{Role: engine.RoleUser, Content: text})
+	if a.elicitForm {
+		return a.promptElicitation(turnCtx, sess)
+	}
 	headers, turn, turnSet := metaOverrides(params.Meta)
 	pinned := ""
 	var last *engine.Plan
@@ -187,6 +195,41 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 		return a.promptResult(plan, finishStop(plan)), nil
 	}
 	return a.promptResult(last, stopMaxTurnRequests), nil
+}
+
+// promptElicitation is the FAKEAGENTS_ACP_ELICIT_FORM turn: one in-session
+// form elicitation whose client answer becomes the turn's whole reply,
+// emitted as a normal agent_message_chunk. The wait rides turnCtx, so
+// session/cancel and $/cancel_request end it like any other turn work.
+func (a *Agent) promptElicitation(ctx context.Context, sess *acpSession) (any, *rpcError) {
+	var answer json.RawMessage
+	err := a.conn.call(ctx, methodElicitationCreate, map[string]any{
+		"sessionId": sess.id,
+		"mode":      "form",
+		"message":   "Choose a value.",
+		"requestedSchema": map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"value": map[string]any{"type": "string"}},
+			"required":   []string{"value"},
+		},
+	}, &answer)
+	if err != nil {
+		if err.Code == codeCancelled {
+			return cancelResult(), nil
+		}
+		return nil, err
+	}
+	text := "elicitation answer: " + string(answer)
+	a.conn.notify(methodSessionUpdate, sessionUpdate{
+		SessionID: sess.id,
+		Update: map[string]any{
+			"sessionUpdate": updateMessageChunk,
+			"messageId":     a.ids.New("msg-"),
+			"content":       map[string]any{"type": "text", "text": text},
+		},
+	})
+	sess.history = append(sess.history, engine.Message{Role: engine.RoleAssistant, Content: text})
+	return a.promptResult(nil, stopEndTurn), nil
 }
 
 func finishStop(plan *engine.Plan) string {
