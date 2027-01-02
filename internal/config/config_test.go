@@ -652,3 +652,44 @@ func TestACPKIndOverridePatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestACPSessionsConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c.yaml")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("providers:\n  acp:\n    sessions: "+body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("{dir: kept, read: true, list: false}")
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := cfg.Providers.ACP.Sessions
+	if sessions.Dir != filepath.Join(dir, "kept") || !sessions.On() || sessions.Offers("list") || !sessions.Offers("load") || !sessions.Offers("read") || sessions.Page() != 50 {
+		t.Errorf("sessions = %+v", sessions)
+	}
+	if config.Default().Providers.ACP.Sessions.On() {
+		t.Error("sessions are kept by default")
+	}
+	for body, want := range map[string]string{
+		"{order: random}":        "sessions.order must be one of",
+		"{cwd_filter: some}":     "sessions.cwd_filter must be one of",
+		"{replay: never}":        "sessions.replay must be one of",
+		"{generated: -1}":        "sessions.generated must be >= 0",
+		"{list_delay: -1s}":      "sessions.list_delay must be >= 0",
+		"{errors: {delete: no}}": "sessions.errors[delete]",
+		"{enabled: true, finish_after_disconnect: true}": "finish_after_disconnect needs a dir",
+	} {
+		write(body)
+		cfg, err := config.Load(path)
+		if err == nil {
+			err = cfg.Validate()
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", body, err, want)
+		}
+	}
+}

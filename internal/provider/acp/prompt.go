@@ -45,6 +45,10 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 	// Register under the request id before the turn gate so $/cancel_request
 	// can kill a prompt that is still queued behind an in-flight turn.
 	// session/cancel only reaches the running turn (registered below).
+	if a.finishesAlone() {
+		// This turn belongs to the agent, not to the connection.
+		ctx = a.runCtx
+	}
 	turnCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	reqKey := string(msg.ID)
@@ -81,6 +85,7 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 	a.mu.Unlock()
 	a.logger.Info("acp: prompt", "session", sess.id, "model", model, "effort", effort)
 	sess.history = append(sess.history, engine.Message{Role: engine.RoleUser, Content: text})
+	a.keepPrompt(sess, msg.Params)
 	headers, turn, turnSet := metaOverrides(params.Meta)
 	pinned := ""
 	var last *engine.Plan
@@ -94,7 +99,7 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 			Stream:     true,
 			Messages:   append([]engine.Message(nil), sess.history...),
 			Tools:      a.sessionTools(turnCtx, sess),
-			SessionKey: "acp:" + sess.id,
+			SessionKey: sessionKey(sess.id),
 			Headers:    headers.Clone(),
 			Raw:        rawMap(msg.Params),
 		}
@@ -184,6 +189,7 @@ func (a *Agent) onPrompt(ctx context.Context, msg *rpcMessage) (any, *rpcError) 
 		if !plan.Stream.OmitUsage {
 			a.emitUsage(sess, plan)
 		}
+		a.announceTitle(sess)
 		return a.promptResult(plan, finishStop(plan)), nil
 	}
 	return a.promptResult(last, stopMaxTurnRequests), nil
@@ -243,7 +249,9 @@ func (e *emitter) update(update map[string]any) bool {
 	}
 	if e.plan.Stream.AbortAfterChunks > 0 && e.emitted >= e.plan.Stream.AbortAfterChunks {
 		e.agent.conn.Close()
-		return false
+		if !e.agent.finishesAlone() {
+			return false
+		}
 	}
 	if e.plan.Stream.Error != nil && e.plan.Stream.ErrorAfterChunks > 0 && e.emitted >= e.plan.Stream.ErrorAfterChunks {
 		e.failed = toRPCError(e.plan.Stream.Error)
@@ -253,9 +261,10 @@ func (e *emitter) update(update map[string]any) bool {
 		SessionID: e.sess.id,
 		Update:    update,
 	})
-	if !ok {
+	if !ok && !e.agent.finishesAlone() {
 		return false
 	}
+	e.agent.keepToolUpdate(e.sess, update)
 	e.emitted++
 	if e.plan.Latency.Chunk > 0 {
 		return e.sleep(e.plan.Latency.Chunk)
@@ -272,6 +281,9 @@ func (e *emitter) chunks(kind, text string) bool {
 		return false
 	}
 	messageID := e.agent.ids.New("msg-")
+	said := ""
+	// What was said before the turn stopped is part of the session too.
+	defer func() { e.agent.keepText(e.sess, kind, messageID, said) }()
 	for _, part := range parts {
 		if !e.update(map[string]any{
 			"sessionUpdate": kind,
@@ -280,6 +292,7 @@ func (e *emitter) chunks(kind, text string) bool {
 		}) {
 			return true
 		}
+		said += part
 	}
 	return false
 }
@@ -296,9 +309,9 @@ func (e *emitter) endResult() (any, *rpcError) {
 	return cancelResult(), nil
 }
 
-// aborted reports whether the whole connection is gone.
+// aborted reports whether the turn ends with the connection that is gone.
 func (e *emitter) aborted() bool {
-	return e.agent.conn.ctx.Err() != nil
+	return e.agent.conn.ctx.Err() != nil && !e.agent.finishesAlone()
 }
 
 func (e *emitter) sleep(d time.Duration) bool {

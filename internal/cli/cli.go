@@ -218,6 +218,10 @@ func serveACP(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if cfg.Providers.ACP.Sessions.FinishAfterDisconnect {
+		// Writing to a client that died would otherwise end the process.
+		signal.Ignore(syscall.SIGPIPE)
+	}
 	if err := application.RunACP(ctx, os.Stdin, os.Stdout); err != nil {
 		application.Logger.Error("acp agent stopped", "error", err)
 		return 1

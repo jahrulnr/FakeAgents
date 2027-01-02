@@ -38,6 +38,8 @@ type conn struct {
 	once     sync.Once
 	done     chan struct{}
 	inCloser io.Closer
+	eof      bool // the client ended its stream: no reply can arrive any more
+	closed   bool // Close ran: no new handler starts
 	handlers sync.WaitGroup
 }
 
@@ -107,6 +109,9 @@ func (c *conn) run(in io.Reader) error {
 			line = line[:0]
 		}
 		if err != nil {
+			c.pmu.Lock()
+			c.eof = true
+			c.pmu.Unlock()
 			c.failPending()
 			c.handlers.Wait()
 			if errors.Is(err, io.EOF) || c.ctx.Err() != nil {
@@ -138,8 +143,7 @@ func (c *conn) line(line []byte) {
 	case msg.isResponse():
 		c.resolve(&msg)
 	case msg.isRequest():
-		c.handlers.Add(1)
-		go c.serve(&msg)
+		c.dispatch(&msg)
 	default:
 		// Notification: dispatch and never respond.
 		if msg.Method == "" {
@@ -147,9 +151,29 @@ func (c *conn) line(line []byte) {
 			c.write(response(nil, nil, rpcErr(codeInvalidRequest, "message is not a valid JSON-RPC object", nil)))
 			return
 		}
-		c.handlers.Add(1)
-		go c.serve(&msg)
+		c.dispatch(&msg)
 	}
+}
+
+// dispatch starts the handler of one frame, unless the connection closed.
+// Close marks the connection under the same lock, so a caller that waits for
+// the handlers after it sees every one of them.
+func (c *conn) dispatch(msg *rpcMessage) {
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	if c.closed {
+		return
+	}
+	c.handlers.Add(1)
+	go c.serve(msg)
+}
+
+// gone reports that the client can no longer answer: it ended its stream, or
+// the connection closed.
+func (c *conn) gone() bool {
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	return c.eof || c.closed
 }
 
 // serve invokes the agent handler in a guarded goroutine.
@@ -200,8 +224,14 @@ func (c *conn) call(ctx context.Context, method string, params any, result any) 
 	ch := make(chan *rpcMessage, 1)
 	key := string(id)
 	c.pmu.Lock()
-	c.pending[key] = ch
+	lost := c.eof || c.closed
+	if !lost {
+		c.pending[key] = ch
+	}
 	c.pmu.Unlock()
+	if lost {
+		return rpcErrInternal("connection closed")
+	}
 	defer func() {
 		c.pmu.Lock()
 		delete(c.pending, key)
@@ -276,15 +306,20 @@ func (c *conn) failPending() {
 }
 
 // Close ends the connection: readers see EOF behaviour, pending callers are
-// released with an internal error, and handler contexts cancel. Closing the
-// input unblocks the read loop, so Run can return (and the CLI exit).
+// released with an internal error, and handler contexts cancel. Closing both
+// streams lets the peer see EOF and unblocks the read loop where the input can
+// be interrupted; a blocking stdin cannot, so Run does not wait for it.
 func (c *conn) Close() {
 	c.once.Do(func() {
 		c.cancel()
 		c.failPending()
 		c.pmu.Lock()
+		c.closed = true
 		inCloser := c.inCloser
 		c.pmu.Unlock()
+		if out, ok := c.out.(io.Closer); ok {
+			_ = out.Close()
+		}
 		if inCloser != nil {
 			_ = inCloser.Close()
 		}

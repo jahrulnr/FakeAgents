@@ -467,6 +467,42 @@ providers:
             Authorization: Bearer test
 ```
 
+#### `providers.acp.sessions` (kept sessions)
+
+By default a session ends with its agent process, and the agent offers no way to list or load one. `sessions` makes it keep them, as real agents do; see [kept sessions](providers.md#kept-sessions) for the methods and the file format.
+
+- `dir`: folder for the session files, one per session, shared by every agent process that names it. Relative paths resolve from the config file. Setting it turns sessions on.
+- `enabled`: `true` without a `dir` keeps sessions in memory, for as long as the process runs. `false` turns everything here off.
+- `list`, `load`, `resume`: advertise and answer `session/list`, `session/load`, and `session/resume`. Default `true` once sessions are on.
+- `read`: advertise and answer `_session/read`, the extension of the Claude and Codex adapters. Default `false`.
+
+The rest are habits of real agents that a client has to cope with. Each is off by default.
+
+| Key | What the agent does |
+|---|---|
+| `page_size` | Sessions per `session/list` answer. Default `50`. |
+| `order` | `newest` (default), `oldest`, or `shuffled`. ACP promises no order. |
+| `cwd_filter` | `exact` (default) filters by the requested `cwd`, `late` filters after the page was cut, so a page can be empty and still have a `nextCursor`, `ignore` returns every session, `required` returns none without a `cwd`. |
+| `empty_pages` | The list starts with this many empty pages that have a `nextCursor`. |
+| `generated` | Adds this many made-up past sessions, one hour apart, without writing files. |
+| `list_delay` | Wait before every `session/list` answer. |
+| `replay` | `before` (default) sends the history before the `session/load` response, as ACP asks. `after` answers first. |
+| `replay_delay` | Wait before every replayed update. |
+| `replay_limit` | Replay only the first updates, as a history that was cut. |
+| `replay_disconnect` | Close the connection after this many replayed updates. |
+| `strict_cwd` | A session opened with another `cwd` than its own is not found. |
+| `errors` | A map from `list`, `load`, `resume`, or `read` to the message that method fails with (`-32603`). |
+| `finish_after_disconnect` | A turn goes on when the client dies or the connection drops, and the agent ends after it. Needs a `dir`. Without it, a lost client ends the turn. |
+
+```yaml
+providers:
+  acp:
+    permission: never
+    sessions:
+      dir: ./sessions
+      finish_after_disconnect: true
+```
+
 ## Environment variables and flags
 
 | Flag | Environment | Overrides |
