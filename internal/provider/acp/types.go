@@ -30,6 +30,10 @@ const (
 	methodSessionPrompt          = "session/prompt"
 	methodSessionSetMode         = "session/set_mode"
 	methodSessionSetConfigOption = "session/set_config_option"
+	methodSessionList            = "session/list"
+	methodSessionLoad            = "session/load"
+	methodSessionResume          = "session/resume"
+	methodSessionRead            = "_session/read"
 	methodSessionClose           = "session/close"
 	methodSessionDelete          = "session/delete"
 	methodSessionCancel          = "session/cancel"
@@ -60,6 +64,9 @@ const (
 
 // Session update kinds emitted via session/update notifications.
 const (
+	updateUserChunk      = "user_message_chunk"
+	updateSessionInfo    = "session_info_update"
+	updateCursor         = "cursor_update"
 	updateThoughtChunk   = "agent_thought_chunk"
 	updateMessageChunk   = "agent_message_chunk"
 	updateToolCall       = "tool_call"
@@ -106,6 +113,15 @@ func validMode(id string) bool {
 		}
 	}
 	return false
+}
+
+// takesCursors reports whether the client declared session.cursors, which
+// _session/read needs to return a position. Any other shape means no.
+func takesCursors(session json.RawMessage) bool {
+	var caps struct {
+		Cursors map[string]any `json:"cursors"`
+	}
+	return json.Unmarshal(session, &caps) == nil && caps.Cursors != nil
 }
 
 // Tool call statuses.
@@ -188,7 +204,7 @@ type initializeParams struct {
 	ClientCapabilities struct {
 		FS          fsCapabilities             `json:"fs"`
 		Terminal    bool                       `json:"terminal"`
-		Session     *json.RawMessage           `json:"session"`
+		Session     json.RawMessage            `json:"session"`
 		Elicitation map[string]json.RawMessage `json:"elicitation"`
 	} `json:"clientCapabilities"`
 	ClientInfo *implementation `json:"clientInfo"`
@@ -201,6 +217,7 @@ type clientCaps struct {
 	fsWrite   bool
 	term      bool
 	elicitURL bool // the client advertised elicitation url mode
+	cursors   bool // the client takes the read cursors of _session/read
 }
 
 // sessionNewParams is the client's session/new request.

@@ -70,6 +70,8 @@ Write a JSON or YAML file, check it with `validate`, then pass its absolute path
 
 `fakeagents acp -c <file>` is a fake ACP agent on stdio. Register that command as the agent in the app under test. The same scenarios work through `[[fakeagents:<name>]]` in the prompt. The MCP tools do not start or inspect it.
 
+To test a client that lists, imports, or resumes old sessions, set `providers.acp.sessions.dir`. Every session then becomes a file there that the next agent process can list and load, and you can write such files yourself. `finish_after_disconnect: true` lets a turn finish after the client was killed. Other keys copy the habits of real agents: a replay that arrives late, empty pages, a refused load, a slow or unsorted list. See "Kept sessions" in `providers.md`.
+
 ## When the tools are missing
 
 The plugin needs the `fakeagents` program on `PATH`:

@@ -160,6 +160,9 @@ func (c *Config) resolveRelativePaths() {
 	if c.Logging.Output != "" && c.Logging.Output != "stdout" && c.Logging.Output != "stderr" && !filepath.IsAbs(c.Logging.Output) {
 		c.Logging.Output = filepath.Join(c.Dir, c.Logging.Output)
 	}
+	if dir := c.Providers.ACP.Sessions.Dir; dir != "" && !filepath.IsAbs(dir) {
+		c.Providers.ACP.Sessions.Dir = filepath.Join(c.Dir, dir)
+	}
 }
 
 func (c *Config) loadScenarioFiles() error {

@@ -198,11 +198,18 @@ func (c *client) nextUnmatched(t *testing.T) *rpc {
 type harness struct {
 	client *client
 	stdin  io.WriteCloser // client -> agent stream, closed to simulate EOF
+	out    io.Closer      // agent -> client stream, closed to simulate a dead client
 	cancel context.CancelFunc
 	done   chan error
 }
 
 func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
+	t.Helper()
+	return newHarnessOn(t, mutate, func(in io.ReadCloser) io.Reader { return in })
+}
+
+// newHarnessOn is newHarness with the agent's input seen through wrap.
+func newHarnessOn(t *testing.T, mutate func(*config.Config), wrap func(io.ReadCloser) io.Reader) *harness {
 	t.Helper()
 	cfg := config.Default()
 	disabled := false
@@ -255,9 +262,9 @@ func newHarness(t *testing.T, mutate func(*config.Config)) *harness {
 	agentToClientR, agentToClientW := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- agent.Run(ctx, clientToAgentR, agentToClientW) }()
+	go func() { done <- agent.Run(ctx, wrap(clientToAgentR), agentToClientW) }()
 
-	h := &harness{client: newClient(clientToAgentW, agentToClientR), stdin: clientToAgentW, cancel: cancel, done: done}
+	h := &harness{client: newClient(clientToAgentW, agentToClientR), stdin: clientToAgentW, out: agentToClientR, cancel: cancel, done: done}
 	t.Cleanup(func() {
 		cancel()
 		_ = clientToAgentW.Close()

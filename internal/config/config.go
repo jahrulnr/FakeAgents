@@ -523,6 +523,106 @@ type ACP struct {
 	CancelDelay    duration.Duration `json:"cancel_delay,omitempty" yaml:"cancel_delay,omitempty"`
 	KindOverrides  map[string]string `json:"kind_overrides,omitempty" yaml:"kind_overrides,omitempty"`
 	MCP            ACPMCP            `json:"mcp" yaml:"mcp"`
+	Sessions       ACPSessions       `json:"sessions" yaml:"sessions"`
+}
+
+// ACPSessions makes the ACP agent keep its sessions and give them back
+// through session/list, session/load, session/resume, and the _session/read
+// extension. Off by default. Everything below Read is a habit of a real agent
+// that a client has to cope with.
+type ACPSessions struct {
+	Enabled *bool  `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Dir     string `json:"dir,omitempty" yaml:"dir,omitempty"`
+	List    *bool  `json:"list,omitempty" yaml:"list,omitempty"`
+	Load    *bool  `json:"load,omitempty" yaml:"load,omitempty"`
+	Resume  *bool  `json:"resume,omitempty" yaml:"resume,omitempty"`
+	Read    *bool  `json:"read,omitempty" yaml:"read,omitempty"`
+
+	PageSize   int               `json:"page_size,omitempty" yaml:"page_size,omitempty"`
+	Order      string            `json:"order,omitempty" yaml:"order,omitempty"`           // newest | oldest | shuffled
+	CwdFilter  string            `json:"cwd_filter,omitempty" yaml:"cwd_filter,omitempty"` // exact | late | ignore | required
+	EmptyPages int               `json:"empty_pages,omitempty" yaml:"empty_pages,omitempty"`
+	Generated  int               `json:"generated,omitempty" yaml:"generated,omitempty"`
+	ListDelay  duration.Duration `json:"list_delay,omitempty" yaml:"list_delay,omitempty"`
+
+	Replay           string            `json:"replay,omitempty" yaml:"replay,omitempty"` // before | after
+	ReplayDelay      duration.Duration `json:"replay_delay,omitempty" yaml:"replay_delay,omitempty"`
+	ReplayLimit      int               `json:"replay_limit,omitempty" yaml:"replay_limit,omitempty"`
+	ReplayDisconnect int               `json:"replay_disconnect,omitempty" yaml:"replay_disconnect,omitempty"`
+	StrictCwd        bool              `json:"strict_cwd,omitempty" yaml:"strict_cwd,omitempty"`
+
+	Errors                map[string]string `json:"errors,omitempty" yaml:"errors,omitempty"` // list | load | resume | read -> message
+	FinishAfterDisconnect bool              `json:"finish_after_disconnect,omitempty" yaml:"finish_after_disconnect,omitempty"`
+}
+
+// On reports whether the agent keeps sessions at all: enabled says so, and a
+// dir alone is enough.
+func (s ACPSessions) On() bool {
+	if s.Enabled != nil {
+		return *s.Enabled
+	}
+	return strings.TrimSpace(s.Dir) != ""
+}
+
+// Offers reports whether the agent advertises one way to get at its kept
+// sessions: list, load, and resume unless turned off, read only when on.
+func (s ACPSessions) Offers(way string) bool {
+	if !s.On() {
+		return false
+	}
+	switch way {
+	case "list":
+		return s.List == nil || *s.List
+	case "load":
+		return s.Load == nil || *s.Load
+	case "resume":
+		return s.Resume == nil || *s.Resume
+	case "read":
+		return s.Read != nil && *s.Read
+	}
+	return false
+}
+
+func (s ACPSessions) validate(add func(format string, args ...any)) {
+	const at = "providers.acp.sessions."
+	oneOf := func(key, value string, allowed ...string) {
+		if value != "" && !slices.Contains(allowed, value) {
+			add("%s%s must be one of %s", at, key, strings.Join(allowed, ", "))
+		}
+	}
+	oneOf("order", s.Order, "newest", "oldest", "shuffled")
+	oneOf("cwd_filter", s.CwdFilter, "exact", "late", "ignore", "required")
+	oneOf("replay", s.Replay, "before", "after")
+	for _, count := range []struct {
+		key   string
+		value int
+	}{
+		{"page_size", s.PageSize}, {"empty_pages", s.EmptyPages}, {"generated", s.Generated},
+		{"replay_limit", s.ReplayLimit}, {"replay_disconnect", s.ReplayDisconnect},
+		{"list_delay", int(s.ListDelay)}, {"replay_delay", int(s.ReplayDelay)},
+	} {
+		if count.value < 0 {
+			add("%s%s must be >= 0", at, count.key)
+		}
+	}
+	for way := range s.Errors {
+		switch way {
+		case "list", "load", "resume", "read":
+		default:
+			add("%serrors[%s] must be list, load, resume, or read", at, way)
+		}
+	}
+	if s.FinishAfterDisconnect && (!s.On() || strings.TrimSpace(s.Dir) == "") {
+		add("%sfinish_after_disconnect needs a dir: nobody could read the work otherwise", at)
+	}
+}
+
+// Page is how many sessions one session/list answer holds (default 50).
+func (s ACPSessions) Page() int {
+	if s.PageSize <= 0 {
+		return 50
+	}
+	return s.PageSize
 }
 
 // ACPMCP configures the MCP tool servers the ACP agent connects to. A client
@@ -1297,6 +1397,7 @@ func (c *Config) Validate() error {
 	if c.Providers.ACP.CancelDelay.D() < 0 {
 		add("providers.acp.cancel_delay must be >= 0")
 	}
+	c.Providers.ACP.Sessions.validate(add)
 	names := make(map[string]bool, len(c.Providers.ACP.MCP.Servers))
 	for i, server := range c.Providers.ACP.MCP.Servers {
 		label := fmt.Sprintf("providers.acp.mcp.servers[%d]", i)
